@@ -1,0 +1,141 @@
+import 'package:material_ui/material_ui.dart';
+import '../models/ai_meal_models.dart';
+import '../services/app_logger.dart';
+import '../services/app_services.dart';
+import '../services/gemini_service.dart';
+import '../services/preferences_service.dart';
+import 'safe_change_notifier.dart';
+
+/// Gemini API 키 · 모델명 설정 및 연결 테스트 상태 컨트롤러
+class GeminiSettingsController extends ChangeNotifier with SafeChangeNotifier {
+  GeminiSettingsController({
+    PreferencesService? preferences,
+    GeminiService? geminiService,
+  })  : _preferences = preferences ??
+            (AppServices.isInitialized
+                ? AppServices.instance.preferences
+                : null),
+        _geminiService = geminiService ?? const GeminiService() {
+    _apiKey = _preferences?.getString(PreferenceKeys.geminiApiKey) ?? '';
+    final savedModel = _preferences?.getString(PreferenceKeys.geminiModel);
+    _model = (savedModel != null && savedModel.trim().isNotEmpty)
+        ? savedModel
+        : defaultModel;
+  }
+
+  static const String defaultModel = 'gemini-3.1-flash-lite';
+
+  final PreferencesService? _preferences;
+  final GeminiService _geminiService;
+
+  late String _apiKey;
+  late String _model;
+  GeminiTestStatus _testStatus = GeminiTestStatus.idle;
+  String? _statusMessage;
+  bool? _apiThinkingSupported;
+  int _testSeq = 0;
+
+  String get apiKey => _apiKey;
+  String get model => _model;
+  GeminiTestStatus get testStatus => _testStatus;
+  String? get statusMessage => _statusMessage;
+  bool get isTesting => _testStatus == GeminiTestStatus.testing;
+  GeminiService get service => _geminiService;
+  GeminiThinkingProfile get thinkingProfile => GeminiThinkingProfile.forModel(
+        _model,
+        apiThinkingSupported: _apiThinkingSupported,
+      );
+
+  String? get aiUnavailableReason {
+    if (_apiKey.trim().isEmpty) {
+      return 'Gemini API 키가 입력되지 않았습니다.\n설정 탭에서 API 키를 입력해 주세요.';
+    }
+    if (_model.trim().isEmpty) {
+      return 'Gemini 모델명이 입력되지 않았습니다.\n설정 탭에서 모델명을 입력해 주세요.';
+    }
+    if (_testStatus == GeminiTestStatus.invalidApiKey) {
+      return '유효하지 않은 Gemini API 키입니다.\n설정 탭에서 API 키를 확인해 주세요.';
+    }
+    if (_testStatus == GeminiTestStatus.invalidModel) {
+      return '유효하지 않은 Gemini 모델명입니다.\n설정 탭에서 모델명을 확인해 주세요.';
+    }
+    return null;
+  }
+
+  void markValidationError({
+    required GeminiTestStatus status,
+    String? message,
+  }) {
+    if (status != GeminiTestStatus.invalidApiKey &&
+        status != GeminiTestStatus.invalidModel) {
+      return;
+    }
+    _testStatus = status;
+    if (message != null && message.trim().isNotEmpty) {
+      _statusMessage = message.trim();
+    }
+    safeNotify();
+  }
+
+  Future<void> setApiKey(String value) async {
+    final next = value.trim();
+    if (_apiKey == next) return;
+    _testSeq++;
+    _apiKey = next;
+    _testStatus = GeminiTestStatus.idle;
+    _statusMessage = null;
+    safeNotify();
+    await _preferences?.setString(PreferenceKeys.geminiApiKey, next);
+  }
+
+  Future<void> setModel(String value) async {
+    final next = value.trim();
+    if (_model == next) return;
+    _testSeq++;
+    _model = next;
+    _testStatus = GeminiTestStatus.idle;
+    _statusMessage = null;
+    _apiThinkingSupported = null;
+    safeNotify();
+    await _preferences?.setString(PreferenceKeys.geminiModel, next);
+  }
+
+  Future<GeminiTestResult> testConnection() async {
+    final seq = ++_testSeq;
+    _testStatus = GeminiTestStatus.testing;
+    _statusMessage = null;
+    safeNotify();
+
+    final targetModel = _model.trim().isEmpty ? '(없음)' : _model.trim();
+    AppLogger.info('Gemini 연결 테스트 시작 (model: $targetModel)');
+
+    final result = await _geminiService.testConnection(
+      apiKey: _apiKey,
+      model: _model,
+    );
+
+    if (isDisposed || seq != _testSeq) {
+      return result;
+    }
+
+    _testStatus = result.status;
+    _statusMessage = result.shortMessage;
+    _apiThinkingSupported = result.thinkingSupported;
+    safeNotify();
+
+    switch (result.status) {
+      case GeminiTestStatus.valid:
+        AppLogger.info(result.detailLog);
+      case GeminiTestStatus.invalidModel:
+        AppLogger.warning(result.detailLog);
+      case GeminiTestStatus.invalidApiKey:
+      case GeminiTestStatus.error:
+        AppLogger.error(result.detailLog);
+      case GeminiTestStatus.idle:
+      case GeminiTestStatus.testing:
+        break;
+    }
+
+    return result;
+  }
+}
