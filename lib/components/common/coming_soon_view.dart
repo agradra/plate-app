@@ -7,12 +7,14 @@ import '../../theme/app_typography.dart';
 class ComingSoonView extends StatelessWidget {
   const ComingSoonView({
     super.key,
-    required this.icon,
+    this.icon,
+    this.iconWidget,
     required this.title,
     this.subtitle = 'Coming Soon',
-  });
+  }) : assert(icon != null || iconWidget != null);
 
-  final IconData icon;
+  final IconData? icon;
+  final Widget? iconWidget;
   final String title;
   final String subtitle;
 
@@ -31,11 +33,13 @@ class ComingSoonView extends StatelessWidget {
                 color: AppColors.surfaceSubtle,
                 borderRadius: BorderRadius.circular(AppSpacing.radiusLg),
               ),
-              child: Icon(
-                icon,
-                size: 26,
-                color: AppColors.textSecondary,
-              ),
+              alignment: Alignment.center,
+              child: iconWidget ??
+                  Icon(
+                    icon,
+                    size: 26,
+                    color: AppColors.textSecondary,
+                  ),
             ),
             const SizedBox(height: AppSpacing.md),
             Text(title, style: AppTypography.titleMedium),

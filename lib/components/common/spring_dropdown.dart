@@ -39,6 +39,13 @@ enum SpringDropdownAlign {
   right,
 }
 
+/// 드롭다운 메뉴 펼침 방향
+enum SpringDropdownDirection {
+  auto,
+  up,
+  down,
+}
+
 class _SpringState {
   _SpringState(this.x, this.k, this.c) : t = x;
 
@@ -85,6 +92,7 @@ class SpringDropdown<T> extends StatefulWidget {
     this.disabled = false,
     this.compact = false,
     this.align = SpringDropdownAlign.stretch,
+    this.direction = SpringDropdownDirection.auto,
     this.menuWidth,
     this.forceClose = false,
     this.height,
@@ -101,6 +109,7 @@ class SpringDropdown<T> extends StatefulWidget {
   final bool disabled;
   final bool compact;
   final SpringDropdownAlign align;
+  final SpringDropdownDirection direction;
   final double? menuWidth;
   final bool forceClose;
   final double? height;
@@ -344,10 +353,19 @@ class _SpringDropdownState<T> extends State<SpringDropdown<T>>
     _triggerRect = topLeft & box.size;
     _viewportSize = MediaQuery.sizeOf(context);
 
-    final needed = _menuHeight + _menuGap + _viewportMargin;
-    final spaceBelow = _viewportSize.height - _triggerRect.bottom;
-    final spaceAbove = _triggerRect.top;
-    _openUpward = spaceBelow < needed && spaceAbove > spaceBelow;
+    switch (widget.direction) {
+      case SpringDropdownDirection.up:
+        _openUpward = true;
+      case SpringDropdownDirection.down:
+        _openUpward = false;
+      case SpringDropdownDirection.auto:
+        final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+        final needed = _menuHeight + _menuGap + _viewportMargin;
+        final spaceBelow =
+            _viewportSize.height - bottomInset - _triggerRect.bottom;
+        final spaceAbove = _triggerRect.top;
+        _openUpward = spaceBelow < needed && spaceAbove > spaceBelow;
+    }
   }
 
   void _hoverRow(int idx, {bool snap = false}) {
@@ -702,11 +720,17 @@ class _SpringDropdownState<T> extends State<SpringDropdown<T>>
     }
 
     final mh = _menuHeight;
+    final topInset = MediaQuery.paddingOf(context).top;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
     final availableSpace = _openUpward
-        ? math.max(88.0, _triggerRect.top - _menuGap - _viewportMargin)
+        ? math.max(88.0, _triggerRect.top - topInset - _menuGap - _viewportMargin)
         : math.max(
             88.0,
-            _viewportSize.height - _triggerRect.bottom - _menuGap - _viewportMargin,
+            _viewportSize.height -
+                bottomInset -
+                _triggerRect.bottom -
+                _menuGap -
+                _viewportMargin,
           );
     final maxVisibleH = math.min(mh, availableSpace);
     final h = math.min(math.max(0.0, _h.x), maxVisibleH);

@@ -75,12 +75,26 @@ class _DietTabState extends State<DietTab> {
   }
 
   void _handleScroll() {
-    if (!_scrollController.hasClients) return;
-    final next =
-        (_scrollController.offset / _currentCollapseRange).clamp(0.0, 1.0);
+    if (!_scrollController.hasClients) {
+      if (_collapseProgress.value != 0.0) {
+        _collapseProgress.value = 0.0;
+      }
+      return;
+    }
+    final position = _scrollController.position;
+    final clampedOffset =
+        position.maxScrollExtent <= 0.0 ? 0.0 : position.pixels;
+    final next = (clampedOffset / _currentCollapseRange).clamp(0.0, 1.0);
     if ((_collapseProgress.value - next).abs() > 0.001) {
       _collapseProgress.value = next;
     }
+  }
+
+  void _scheduleCollapseSync() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _handleScroll();
+    });
   }
 
   void _initControllers() {
@@ -500,6 +514,7 @@ class _DietTabState extends State<DietTab> {
             final listTopPadding =
                 DietProgressHeader.maxHeightFor(activeSettings) +
                     DietProgressHeader.fadeMaskHeight;
+            _scheduleCollapseSync();
 
             return Stack(
               children: [
@@ -528,45 +543,55 @@ class _DietTabState extends State<DietTab> {
                     ),
                   )
                 else
-                  ListView.separated(
-                    key: const Key('diet_scroll_view'),
-                    controller: _scrollController,
-                    padding: EdgeInsets.fromLTRB(
-                      AppSpacing.md,
-                      listTopPadding,
-                      AppSpacing.md,
-                      108,
-                    ),
-                    itemCount: entries.length,
-                    separatorBuilder: (_, _) =>
-                        const SizedBox(height: AppSpacing.bentoGap),
-                    itemBuilder: (context, index) {
-                      final entry = entries[index];
-                      final cardRadius =
-                          AppSpacing.bentoListRadius(index, entries.length);
-                      return AnimatedMealEntryCard(
-                        key: ValueKey(entry.id),
-                        entry: entry,
-                        settings: activeSettings,
-                        borderRadius: cardRadius,
-                        animateEntrance: _logController.isNewlyAdded(entry.id),
-                        onEntranceCompleted: () =>
-                            _logController.markEntrancePlayed(entry.id),
-                        onTap: () => _openMealActionsPopup(entry),
-                        onAddToDiet: () async {
-                          await _addMealFromNutrition(
-                            name: entry.name,
-                            nutrition: entry.nutrition,
-                            memo: entry.memo,
-                          );
-                          PlateToast.success('${entry.name} 추가됨');
-                        },
-                        onDelete: () {
-                          _logController.deleteMeal(entry.id);
-                          PlateToast.show('${entry.name} 삭제됨');
-                        },
-                      );
+                  NotificationListener<ScrollMetricsNotification>(
+                    onNotification: (_) {
+                      _handleScroll();
+                      return false;
                     },
+                    child: ListView.separated(
+                      key: const Key('diet_scroll_view'),
+                      controller: _scrollController,
+                      physics: const BouncingScrollPhysics(
+                        parent: AlwaysScrollableScrollPhysics(),
+                      ),
+                      padding: EdgeInsets.fromLTRB(
+                        AppSpacing.md,
+                        listTopPadding,
+                        AppSpacing.md,
+                        108,
+                      ),
+                      itemCount: entries.length,
+                      separatorBuilder: (_, _) =>
+                          const SizedBox(height: AppSpacing.bentoGap),
+                      itemBuilder: (context, index) {
+                        final entry = entries[index];
+                        final cardRadius =
+                            AppSpacing.bentoListRadius(index, entries.length);
+                        return AnimatedMealEntryCard(
+                          key: ValueKey(entry.id),
+                          entry: entry,
+                          settings: activeSettings,
+                          borderRadius: cardRadius,
+                          animateEntrance:
+                              _logController.isNewlyAdded(entry.id),
+                          onEntranceCompleted: () =>
+                              _logController.markEntrancePlayed(entry.id),
+                          onTap: () => _openMealActionsPopup(entry),
+                          onAddToDiet: () async {
+                            await _addMealFromNutrition(
+                              name: entry.name,
+                              nutrition: entry.nutrition,
+                              memo: entry.memo,
+                            );
+                            PlateToast.success('${entry.name} 추가됨');
+                          },
+                          onDelete: () {
+                            _logController.deleteMeal(entry.id);
+                            PlateToast.show('${entry.name} 삭제됨');
+                          },
+                        );
+                      },
+                    ),
                   ),
 
                 // 2. 앞쪽 상단 고정 그래프 위젯 (스크롤 시 세로 축소 & 간소화)

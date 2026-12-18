@@ -36,10 +36,12 @@ void main() {
   test('GeminiThinkingProfile은 모델 계열에 따라 적절한 생각 깊이 파라미터를 반환한다', () {
     final v3Lite = GeminiThinkingProfile.forModel('gemini-3.1-flash-lite');
     expect(v3Lite.type, GeminiThinkingParameterType.level);
+    expect(v3Lite.defaultOptionId, 'low');
     expect(v3Lite.buildThinkingConfig('medium'), {'thinkingLevel': 'medium'});
 
     final v25Flash = GeminiThinkingProfile.forModel('gemini-2.5-flash');
     expect(v25Flash.type, GeminiThinkingParameterType.budget);
+    expect(v25Flash.defaultOptionId, 'low');
     expect(v25Flash.buildThinkingConfig('low'), {'thinkingBudget': 1024});
 
     final disabled = GeminiThinkingProfile.forModel(
@@ -633,5 +635,407 @@ void main() {
     await tester.tap(find.byKey(const Key('ai_send_btn')), warnIfMissed: false);
     await tester.pumpAndSettle();
     expect(postCalls, 0);
+  });
+
+  testWidgets('키보드가 올라와 있어도 AI 입력창의 추측값·생각깊이 드롭다운은 항상 위로 열린다',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    SharedPreferences.setMockInitialValues({
+      PreferenceKeys.geminiApiKey: 'valid-key',
+      PreferenceKeys.geminiModel: 'gemini-2.5-flash',
+    });
+    final prefs = await PreferencesService.init();
+    final geminiController = GeminiSettingsController(preferences: prefs);
+    addTearDown(geminiController.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            viewInsets: const EdgeInsets.only(bottom: 320),
+          ),
+          child: PlateToastHost(child: child ?? const SizedBox.shrink()),
+        ),
+        home: Scaffold(
+          body: AiMealAnalysisPopup(
+            dietSettings: DietSettings(),
+            geminiController: geminiController,
+            onClose: () {},
+            onSaveMeals: (_) async {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. 추측값 처리 드롭다운 -> 트리거 위쪽으로 열림
+    final modeTrigger = find.byKey(const Key('ai_mode_dropdown'));
+    final modeTriggerRect = tester.getRect(modeTrigger);
+    await tester.tap(modeTrigger);
+    await tester.pumpAndSettle();
+
+    final modeItem = find.byKey(const Key('ai_mode_blank'));
+    expect(modeItem, findsOneWidget);
+    expect(tester.getRect(modeItem).bottom, lessThan(modeTriggerRect.top));
+
+    await tester.tap(modeItem);
+    await tester.pumpAndSettle();
+
+    // 2. 생각깊이 드롭다운 -> 트리거 위쪽으로 열림
+    final thinkingTrigger = find.byKey(const Key('ai_thinking_dropdown'));
+    final thinkingTriggerRect = tester.getRect(thinkingTrigger);
+    await tester.tap(thinkingTrigger);
+    await tester.pumpAndSettle();
+
+    final thinkingItem = find.byKey(const Key('ai_thinking_low'));
+    expect(thinkingItem, findsOneWidget);
+    expect(
+      tester.getRect(thinkingItem).bottom,
+      lessThan(thinkingTriggerRect.top),
+    );
+  });
+
+  test('예측값 모드는 모든 영양소 필드를 required + non-null로, 비워두기 모드는 nullable로 스키마를 구성한다',
+      () async {
+    final capturedPayloads = <Map<String, dynamic>>[];
+    final service = GeminiService(
+      httpPost: (_, _, body, {cancelToken}) async {
+        capturedPayloads.add(jsonDecode(body) as Map<String, dynamic>);
+        return GeminiHttpResponse(
+          statusCode: 200,
+          body: _geminiSuccessEnvelope({
+            'explanation': '분석 완료',
+            'foods': [
+              {'name': '밥', 'calories': 300},
+            ],
+          }),
+        );
+      },
+    );
+
+    await service.analyzeMeals(
+      apiKey: 'test-key',
+      model: 'gemini-3.1-flash-lite',
+      contents: [
+        {
+          'role': 'user',
+          'parts': [
+            {'text': '밥'},
+          ],
+        },
+      ],
+      mode: AiEstimationMode.estimate,
+    );
+
+    await service.analyzeMeals(
+      apiKey: 'test-key',
+      model: 'gemini-3.1-flash-lite',
+      contents: [
+        {
+          'role': 'user',
+          'parts': [
+            {'text': '밥'},
+          ],
+        },
+      ],
+      mode: AiEstimationMode.leaveBlank,
+    );
+
+    final estimateSchema = capturedPayloads[0]['generationConfig']
+        ['responseSchema'] as Map<String, dynamic>;
+    final estimateItem =
+        estimateSchema['properties']['foods']['items'] as Map<String, dynamic>;
+    expect(estimateSchema['propertyOrdering'], ['explanation', 'foods']);
+    expect(estimateItem['propertyOrdering'], containsAll(['name', 'calories', 'carbs']));
+    expect(
+      estimateItem['required'],
+      containsAll(['name', 'calories', 'carbs', 'protein', 'fat', 'sodium']),
+    );
+    expect(estimateItem['properties']['calories']['nullable'], isFalse);
+
+    final blankSchema = capturedPayloads[1]['generationConfig']
+        ['responseSchema'] as Map<String, dynamic>;
+    final blankItem =
+        blankSchema['properties']['foods']['items'] as Map<String, dynamic>;
+    expect(blankItem['required'], ['name']);
+    expect(blankItem['properties']['calories']['nullable'], isTrue);
+  });
+
+  test('AI 예측값 모드와 생각 깊이는 SharedPreferences에 저장되어 재시작 후에도 유지된다',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      PreferenceKeys.geminiApiKey: 'valid-key',
+      PreferenceKeys.geminiModel: 'gemini-3.1-flash-lite',
+    });
+    final prefs = await PreferencesService.init();
+
+    final controller1 = GeminiSettingsController(preferences: prefs);
+    expect(controller1.estimationMode, AiEstimationMode.estimate);
+    expect(controller1.selectedThinkingId, 'low');
+
+    await controller1.setEstimationMode(AiEstimationMode.leaveBlank);
+    await controller1.setThinkingId('high');
+    controller1.dispose();
+
+    final controller2 = GeminiSettingsController(preferences: prefs);
+    addTearDown(controller2.dispose);
+    expect(controller2.estimationMode, AiEstimationMode.leaveBlank);
+    expect(controller2.selectedThinkingId, 'high');
+  });
+
+  testWidgets('SSE 스트리밍 중 생각 요약이 AI 설명창에 실시간 표시되고 완료 후 최종 설명으로 전환된다',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      PreferenceKeys.geminiApiKey: 'valid-key',
+      PreferenceKeys.geminiModel: 'gemini-3.1-flash-lite',
+    });
+    final prefs = await PreferencesService.init();
+
+    final streamDone = Completer<void>();
+    Uri? capturedUri;
+    Map<String, dynamic>? capturedBody;
+
+    final geminiController = GeminiSettingsController(
+      preferences: prefs,
+      geminiService: GeminiService(
+        httpPostStream: (
+          uri,
+          _,
+          body, {
+          required onSseData,
+          cancelToken,
+        }) async {
+          capturedUri = uri;
+          capturedBody = jsonDecode(body) as Map<String, dynamic>;
+
+          // 1. 생각 요약 청크 스트리밍
+          onSseData(
+            jsonEncode({
+              'candidates': [
+                {
+                  'content': {
+                    'parts': [
+                      {'thought': true, 'text': '**밥과 돈까스 분석 중**\n분량을 추정합니다.'},
+                    ],
+                  },
+                },
+              ],
+            }),
+          );
+
+          await streamDone.future;
+
+          // 2. 최종 구조화 JSON 청크
+          onSseData(
+            jsonEncode({
+              'candidates': [
+                {
+                  'finishReason': 'STOP',
+                  'content': {
+                    'parts': [
+                      {
+                        'text': jsonEncode({
+                          'explanation': '밥 1공기와 돈까스 1인분 기준으로 추정했습니다.',
+                          'foods': [
+                            {'name': '밥', 'calories': 300, 'carbs': 66},
+                          ],
+                        }),
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          );
+          return const GeminiHttpResponse(statusCode: 200, body: '');
+        },
+      ),
+    );
+    addTearDown(geminiController.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) =>
+            PlateToastHost(child: child ?? const SizedBox.shrink()),
+        home: Scaffold(
+          body: AiMealAnalysisPopup(
+            dietSettings: DietSettings(),
+            geminiController: geminiController,
+            onClose: () {},
+            onSaveMeals: (_) async {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byKey(const Key('ai_prompt_input')), '밥이랑 돈까스');
+    await tester.tap(find.byKey(const Key('ai_send_btn')));
+    await tester.pump();
+    // 최대 출력 속도 제어로 프레임별로 점진적 스트리밍되는지 확인
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 30));
+    }
+
+    // SSE 엔드포인트 & includeThoughts 확인
+    expect(capturedUri?.path, contains(':streamGenerateContent'));
+    expect(capturedUri?.queryParameters['alt'], 'sse');
+    expect(
+      capturedBody?['generationConfig']['thinkingConfig']['includeThoughts'],
+      isTrue,
+    );
+
+    // 스트리밍 중 생각 요약이 설명 배너에 실시간 표시됨
+    expect(find.byKey(const Key('ai_thought_stream_box')), findsOneWidget);
+    expect(find.textContaining('밥과 돈까스 분석 중'), findsOneWidget);
+
+    // 스트림 종료 후 최종 설명으로 전환
+    streamDone.complete();
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('ai_thought_stream_box')), findsNothing);
+    expect(find.byKey(const Key('ai_explanation_box')), findsOneWidget);
+    expect(
+      find.text('밥 1공기와 돈까스 1인분 기준으로 추정했습니다.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('AI 분석 오류 및 입력 안내는 토스트 대신 상단 설명 배너에 표시된다', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      PreferenceKeys.geminiApiKey: 'valid-key',
+      PreferenceKeys.geminiModel: 'gemini-3.1-flash-lite',
+    });
+    final prefs = await PreferencesService.init();
+
+    final geminiController = GeminiSettingsController(
+      preferences: prefs,
+      geminiService: GeminiService(
+        httpPost: (_, _, _, {cancelToken}) async => const GeminiHttpResponse(
+          statusCode: 500,
+          body: '{"error": {"message": "internal error"}}',
+        ),
+      ),
+    );
+    addTearDown(geminiController.dispose);
+    addTearDown(PlateToast.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) =>
+            PlateToastHost(child: child ?? const SizedBox.shrink()),
+        home: Scaffold(
+          body: AiMealAnalysisPopup(
+            dietSettings: DietSettings(),
+            geminiController: geminiController,
+            onClose: () {},
+            onSaveMeals: (_) async {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. 빈 입력 전송 -> 설명 배너에 경고 표시
+    await tester.tap(find.byKey(const Key('ai_send_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('ai_banner_notice')), findsOneWidget);
+    expect(find.text('음식 설명이나 사진을 입력해 주세요'), findsOneWidget);
+
+    // 2. 서버 오류(500) -> 설명 배너에 오류 표시
+    await tester.enterText(find.byKey(const Key('ai_prompt_input')), '사과');
+    await tester.tap(find.byKey(const Key('ai_send_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('ai_banner_notice')), findsOneWidget);
+    expect(find.text('AI 분석 실패 (HTTP 500)'), findsOneWidget);
+  });
+
+  testWidgets('이전 사용자 입력·AI 설명이 모두 누적 전송되고 10회 도달 시 AI 입력창이 비활성화된다',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      PreferenceKeys.geminiApiKey: 'valid-key',
+      PreferenceKeys.geminiModel: 'gemini-3.1-flash-lite',
+    });
+    final prefs = await PreferencesService.init();
+
+    final capturedTexts = <String>[];
+    var requestCount = 0;
+
+    final geminiController = GeminiSettingsController(
+      preferences: prefs,
+      geminiService: GeminiService(
+        httpPost: (_, _, body, {cancelToken}) async {
+          requestCount++;
+          final decoded = jsonDecode(body) as Map<String, dynamic>;
+          final parts = (decoded['contents'] as List).first['parts'] as List;
+          final textPart =
+              parts.firstWhere((p) => (p as Map).containsKey('text')) as Map;
+          capturedTexts.add(textPart['text'] as String);
+          return GeminiHttpResponse(
+            statusCode: 200,
+            body: _geminiSuccessEnvelope({
+              'explanation': '응답 설명 #$requestCount',
+              'foods': [
+                {'name': '밥', 'calories': 300 + requestCount},
+              ],
+            }),
+          );
+        },
+      ),
+    );
+    addTearDown(geminiController.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AiMealAnalysisPopup(
+            dietSettings: DietSettings(),
+            geminiController: geminiController,
+            onClose: () {},
+            onSaveMeals: (_) async {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 10회 연속 대화 전송
+    for (var turn = 1; turn <= 10; turn++) {
+      await tester.enterText(
+        find.byKey(const Key('ai_prompt_input')),
+        '요청 #$turn',
+      );
+      await tester.tap(find.byKey(const Key('ai_send_btn')));
+      await tester.pumpAndSettle();
+    }
+
+    expect(requestCount, 10);
+
+    // 3번째 요청에 1·2번째 사용자 입력과 AI 설명이 모두 포함됨
+    expect(capturedTexts[2], contains('[1] 사용자: 요청 #1'));
+    expect(capturedTexts[2], contains('[1] AI 설명: 응답 설명 #1'));
+    expect(capturedTexts[2], contains('[2] 사용자: 요청 #2'));
+    expect(capturedTexts[2], contains('[2] AI 설명: 응답 설명 #2'));
+
+    // 10번째 요청에 1~9번째 대화 기록이 모두 포함됨
+    expect(capturedTexts[9], contains('[9] 사용자: 요청 #9'));
+    expect(capturedTexts[9], contains('[9] AI 설명: 응답 설명 #9'));
+
+    // 10회 도달 후 안내문 표시 및 AI 입력창 비활성화 확인
+    expect(find.byKey(const Key('ai_banner_notice')), findsOneWidget);
+    expect(find.textContaining('최대 대화 횟수(10회)에 도달했습니다'), findsOneWidget);
+
+    final promptField = tester.widget<TextField>(
+      find.byKey(const Key('ai_prompt_input')),
+    );
+    expect(promptField.enabled, isFalse);
+
+    // 비활성화 상태에서 전송 버튼 탭해도 11번째 요청이 나가지 않음
+    await tester.tap(find.byKey(const Key('ai_send_btn')), warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(requestCount, 10);
   });
 }

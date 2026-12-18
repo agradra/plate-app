@@ -3,10 +3,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:plate_app/app.dart';
 import 'package:plate_app/components/common/icons/utensils_crossed_icon.dart';
 import 'package:plate_app/components/common/plate_toast.dart';
+import 'package:plate_app/components/diet/diet_progress_header.dart';
 import 'package:plate_app/components/diet/meal_entry_card.dart';
 import 'package:plate_app/models/diet_settings.dart';
 import 'package:plate_app/models/meal_entry.dart';
+import 'package:plate_app/models/meal_nutrition.dart';
 import 'package:plate_app/state/diet_log_controller.dart';
+import 'package:plate_app/state/diet_settings_controller.dart';
+import 'package:plate_app/tabs/diet_tab.dart';
 import 'package:plate_app/theme/app_colors.dart';
 import 'package:plate_app/theme/app_spacing.dart';
 
@@ -624,5 +628,86 @@ void main() {
 
     await controller.refreshDateIfNeeded(settings);
     expect(controller.selectedDate, '2026-01-01');
+  });
+
+  testWidgets('스크롤된 상태에서 식단을 삭제해 스크롤 불가 상태가 되면 상단 그래프 위젯이 원상복구된다',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final settingsController = DietSettingsController();
+    final settings = settingsController.settings;
+    final today = settings.resolveLogicalDate(DateTime.now());
+    final logController = DietLogController(
+      initialDate: today,
+      initialSettings: settings,
+    );
+    addTearDown(settingsController.dispose);
+    addTearDown(logController.dispose);
+
+    await logController.addMeals(
+      items: [
+        for (var i = 1; i <= 10; i++)
+          (
+            name: '식사 $i',
+            nutrition: const MealNutrition(
+              calories: 200,
+              carbs: 25,
+              protein: 15,
+              fat: 5,
+            ),
+            memo: null,
+          ),
+      ],
+      currentSettings: settings,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: DietTab(
+            settingsController: settingsController,
+            logController: logController,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 스크롤을 내려 상단 그래프 위젯을 축소시킴
+    await tester.drag(
+      find.byKey(const Key('diet_scroll_view')),
+      const Offset(0, -180),
+    );
+    await tester.pumpAndSettle();
+
+    final collapsedHeader = tester.widget<DietProgressHeader>(
+      find.byType(DietProgressHeader),
+    );
+    expect(collapsedHeader.scrollOffset, greaterThan(0.0));
+
+    // 항목 대부분을 삭제해 스크롤 불가능한 짧은 목록으로 변경
+    final idsToDelete =
+        logController.entries.take(8).map((e) => e.id).toList();
+    for (final id in idsToDelete) {
+      await logController.deleteMeal(id);
+    }
+    await tester.pumpAndSettle();
+
+    // 상단 그래프 위젯이 애매하게 축소된 채 멈추지 않고 0으로 원상복구되어야 함
+    final restoredHeader = tester.widget<DietProgressHeader>(
+      find.byType(DietProgressHeader),
+    );
+    expect(restoredHeader.scrollOffset, 0.0);
+
+    // 짧은 목록(2개)에서 세로 방향 드래그 시 탄성 스크롤이 우선 적용되어 카드가 실수로 삭제되지 않음
+    final countBeforeDrag = logController.entries.length;
+    await tester.drag(
+      find.byType(AnimatedMealEntryCard).first,
+      const Offset(-24, -180),
+    );
+    await tester.pumpAndSettle();
+    expect(logController.entries.length, countBeforeDrag);
   });
 }

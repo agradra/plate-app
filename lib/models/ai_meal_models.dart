@@ -84,7 +84,7 @@ class GeminiThinkingProfile {
               id: 'medium', label: '높음', levelValue: 'medium'),
           GeminiThinkingOption(id: 'high', label: '최대', levelValue: 'high'),
         ],
-        defaultOptionId: 'minimal',
+        defaultOptionId: 'low',
       );
     }
 
@@ -108,7 +108,7 @@ class GeminiThinkingProfile {
           GeminiThinkingOption(id: 'medium', label: '높음', budgetValue: 4096),
           GeminiThinkingOption(id: 'high', label: '최대', budgetValue: 12288),
         ],
-        defaultOptionId: 'off',
+        defaultOptionId: 'low',
       );
     }
 

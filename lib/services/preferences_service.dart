@@ -6,6 +6,8 @@ abstract final class PreferenceKeys {
   static const String dietSettingsJson = 'diet_settings_json';
   static const String geminiApiKey = 'gemini_api_key';
   static const String geminiModel = 'gemini_model';
+  static const String aiEstimationMode = 'ai_estimation_mode';
+  static const String aiThinkingId = 'ai_thinking_id';
 }
 
 /// 앱 설정값(key-value) 로컬 저장소 서비스 (`shared_preferences` 래퍼)

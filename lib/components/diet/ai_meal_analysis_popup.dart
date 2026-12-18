@@ -15,7 +15,6 @@ import '../../theme/app_colors.dart';
 import '../../theme/app_motion.dart';
 import '../../theme/app_spacing.dart';
 import '../common/icons/sparkles_icon.dart';
-import '../common/plate_toast.dart';
 import '../common/plate_ui_primitives.dart';
 import 'ai_bento_composer.dart';
 import 'ai_food_editor_form.dart';
@@ -47,7 +46,21 @@ class AiMealAnalysisPopup extends StatefulWidget {
   State<AiMealAnalysisPopup> createState() => _AiMealAnalysisPopupState();
 }
 
+class _AiConversationTurn {
+  const _AiConversationTurn({
+    required this.userPrompt,
+    required this.aiExplanation,
+  });
+
+  final String userPrompt;
+  final String aiExplanation;
+}
+
 class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
+  static const int maxTurns = 10;
+  static const String _turnLimitMessage =
+      '최대 대화 횟수($maxTurns회)에 도달했습니다. 현재 식단을 저장하거나 팝업을 다시 열어 새로 시작해 주세요';
+
   final TextEditingController _promptController = TextEditingController();
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _caloriesController = TextEditingController();
@@ -56,15 +69,19 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
 
   final List<AiAttachedImage> _attachedImages = [];
   final List<GeminiUploadedFile> _uploadedFiles = [];
+  final List<_AiConversationTurn> _conversationHistory = [];
   List<AiMealDraft> _foods = [];
   int _selectedFoodIndex = 0;
   String _explanation = '';
-  AiEstimationMode _mode = AiEstimationMode.estimate;
-  String? _selectedThinkingId;
+  String _streamingThought = '';
+  String? _bannerNotice;
+  AiBannerNoticeType _bannerNoticeType = AiBannerNoticeType.info;
   bool _isLoading = false;
   bool _isOverloadedRetrying = false;
   bool _isSaving = false;
   AiCancelToken? _cancelToken;
+
+  bool get _isTurnLimitReached => _conversationHistory.length >= maxTurns;
 
   @override
   void initState() {
@@ -72,7 +89,6 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
     _nutrientControllers = {
       for (final type in NutrientType.values) type: TextEditingController(),
     };
-    _syncThinkingSelection();
     widget.geminiController.addListener(_handleGeminiControllerChanged);
   }
 
@@ -82,25 +98,23 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
     if (oldWidget.geminiController != widget.geminiController) {
       oldWidget.geminiController.removeListener(_handleGeminiControllerChanged);
       widget.geminiController.addListener(_handleGeminiControllerChanged);
-      _syncThinkingSelection();
     }
   }
 
   void _handleGeminiControllerChanged() {
     if (!mounted) return;
-    setState(_syncThinkingSelection);
+    setState(() {});
   }
 
-  void _syncThinkingSelection() {
-    final profile = widget.geminiController.thinkingProfile;
-    if (profile.options.isEmpty) {
-      _selectedThinkingId = null;
-      return;
-    }
-    final exists = profile.options.any((o) => o.id == _selectedThinkingId);
-    if (!exists) {
-      _selectedThinkingId = profile.defaultOptionId;
-    }
+  void _showBannerNotice(
+    String message, {
+    AiBannerNoticeType type = AiBannerNoticeType.info,
+  }) {
+    if (!mounted) return;
+    setState(() {
+      _bannerNotice = message;
+      _bannerNoticeType = type;
+    });
   }
 
   @override
@@ -202,6 +216,8 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
       if (_foods.isEmpty) {
         _selectedFoodIndex = 0;
         _explanation = '';
+        _bannerNotice = null;
+        _conversationHistory.clear();
         _uploadedFiles.clear();
         _loadDraftIntoForm(0);
       } else {
@@ -235,7 +251,7 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
   }
 
   Future<void> _pickFromGallery() async {
-    if (_isLoading) return;
+    if (_isLoading || _isTurnLimitReached) return;
     try {
       if (widget.onPickGalleryImages != null) {
         final picked = await widget.onPickGalleryImages!();
@@ -266,12 +282,12 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
     } catch (e) {
       if (!mounted) return;
       AppLogger.error('갤러리 이미지 선택 실패: $e');
-      PlateToast.error('사진을 불러오지 못했습니다');
+      _showBannerNotice('사진을 불러오지 못했습니다', type: AiBannerNoticeType.error);
     }
   }
 
   Future<void> _captureFromCamera() async {
-    if (_isLoading) return;
+    if (_isLoading || _isTurnLimitReached) return;
     final captured = widget.onCaptureCameraImage != null
         ? await widget.onCaptureCameraImage!()
         : await CameraCapturePopup.show(context);
@@ -289,16 +305,22 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
   }
 
   Future<void> _sendRequest() async {
-    if (_isLoading) return;
+    if (_isLoading || _isTurnLimitReached) return;
 
     final text = _promptController.text.trim();
     if (text.isEmpty && _attachedImages.isEmpty) {
-      PlateToast.warning('음식 설명이나 사진을 입력해 주세요');
+      _showBannerNotice(
+        '음식 설명이나 사진을 입력해 주세요',
+        type: AiBannerNoticeType.warning,
+      );
       return;
     }
 
     if (widget.geminiController.apiKey.trim().isEmpty) {
-      PlateToast.warning('설정 탭에서 Gemini API 키를 먼저 입력해 주세요');
+      _showBannerNotice(
+        '설정 탭에서 Gemini API 키를 먼저 입력해 주세요',
+        type: AiBannerNoticeType.warning,
+      );
       return;
     }
 
@@ -311,12 +333,14 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
     setState(() {
       _isLoading = true;
       _isOverloadedRetrying = false;
+      _streamingThought = '';
+      _bannerNotice = null;
       _promptController.clear();
       _attachedImages.clear();
     });
 
     final thinkingConfig = widget.geminiController.thinkingProfile
-        .buildThinkingConfig(_selectedThinkingId);
+        .buildThinkingConfig(widget.geminiController.selectedThinkingId);
 
     try {
       final service = widget.geminiController.service;
@@ -363,21 +387,31 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
         }
       }
 
-      if (_foods.isNotEmpty) {
+      final effectiveUserPrompt =
+          text.isNotEmpty ? text : '첨부한 음식 사진을 분석해 주세요.';
+      if (_foods.isNotEmpty || _conversationHistory.isNotEmpty) {
         final currentJson =
             jsonEncode(_foods.map((e) => e.toContextJson()).toList());
-        final trimmedExplanation = _explanation.trim();
+        final historyLines = <String>[];
+        if (_conversationHistory.isNotEmpty) {
+          historyLines.add('이전 대화 기록:');
+          for (var i = 0; i < _conversationHistory.length; i++) {
+            final turn = _conversationHistory[i];
+            historyLines.add('[${i + 1}] 사용자: ${turn.userPrompt}');
+            if (turn.aiExplanation.isNotEmpty) {
+              historyLines.add('[${i + 1}] AI 설명: ${turn.aiExplanation}');
+            }
+          }
+        }
         parts.add({
           'text': [
-            '현재 입력된 음식 목록: $currentJson',
-            if (trimmedExplanation.isNotEmpty) '이전 분석 설명: $trimmedExplanation',
-            '사용자 수정/추가 요청: $text',
+            ...historyLines,
+            if (_foods.isNotEmpty) '현재 입력된 음식 목록: $currentJson',
+            '사용자 수정/추가 요청: $effectiveUserPrompt',
           ].join('\n'),
         });
-      } else if (text.isNotEmpty) {
-        parts.add({'text': text});
       } else {
-        parts.add({'text': '첨부한 음식 사진을 분석해 주세요.'});
+        parts.add({'text': effectiveUserPrompt});
       }
 
       final result = await service.analyzeMeals(
@@ -389,26 +423,44 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
             'parts': parts,
           },
         ],
-        mode: _mode,
+        mode: widget.geminiController.estimationMode,
         thinkingConfig: thinkingConfig,
         cancelToken: token,
         onOverloadedRetry: () {
           if (!mounted) return;
           setState(() => _isOverloadedRetrying = true);
         },
+        onThoughtUpdate: (thought) {
+          if (!mounted || token.isCancelled) return;
+          final cleaned = thought.replaceAll('**', '').trim();
+          if (cleaned != _streamingThought) {
+            setState(() => _streamingThought = cleaned);
+          }
+        },
       );
 
       if (!mounted) return;
       setState(() {
+        _conversationHistory.add(
+          _AiConversationTurn(
+            userPrompt: effectiveUserPrompt,
+            aiExplanation: result.explanation,
+          ),
+        );
         _explanation = result.explanation;
+        _streamingThought = '';
+        _bannerNotice = null;
         _foods = result.foods;
         _loadDraftIntoForm(0);
       });
+      if (_isTurnLimitReached) {
+        FocusScope.of(context).unfocus();
+      }
       AppLogger.info('AI 식단 분석 완료 (${result.foods.length}개 항목)');
     } on AiCancelledException {
       if (!mounted) return;
       _restorePendingInput(text, pendingImages);
-      PlateToast.show('AI 분석을 정지했습니다');
+      _showBannerNotice('AI 분석을 정지했습니다');
     } on GeminiApiException catch (e) {
       if (e.detailLog != null) {
         AppLogger.error(e.detailLog!);
@@ -426,17 +478,18 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
       }
       if (!mounted) return;
       _restorePendingInput(text, pendingImages);
-      PlateToast.error(e.message);
+      _showBannerNotice(e.message, type: AiBannerNoticeType.error);
     } catch (e) {
       AppLogger.error('AI 분석 중 예기치 않은 오류: $e');
       if (!mounted) return;
       _restorePendingInput(text, pendingImages);
-      PlateToast.error('AI 분석 중 오류가 발생했습니다');
+      _showBannerNotice('AI 분석 중 오류가 발생했습니다', type: AiBannerNoticeType.error);
     } finally {
       if (mounted) {
         setState(() {
           _isLoading = false;
           _isOverloadedRetrying = false;
+          _streamingThought = '';
           if (identical(_cancelToken, token)) {
             _cancelToken = null;
           }
@@ -456,7 +509,7 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
     for (var i = 0; i < _foods.length; i++) {
       if (_foods[i].name.trim().isEmpty) {
         setState(() => _loadDraftIntoForm(i));
-        PlateToast.warning('음식 이름을 입력해 주세요');
+        _showBannerNotice('음식 이름을 입력해 주세요', type: AiBannerNoticeType.warning);
         return;
       }
     }
@@ -471,12 +524,14 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
       _uploadedFiles.clear();
       _foods = [];
       _explanation = '';
+      _bannerNotice = null;
+      _conversationHistory.clear();
       _loadDraftIntoForm(0);
       widget.onClose();
     } catch (e) {
       if (!mounted) return;
       AppLogger.error('AI 식단 저장 실패: $e');
-      PlateToast.error('식단 저장에 실패했습니다');
+      _showBannerNotice('식단 저장에 실패했습니다', type: AiBannerNoticeType.error);
     } finally {
       if (mounted) {
         setState(() => _isSaving = false);
@@ -588,14 +643,24 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
                       isOverloadedRetrying: _isOverloadedRetrying,
                       hasFoods: _foods.isNotEmpty,
                       explanation: _explanation,
-                      mode: _mode,
+                      streamingThought: _streamingThought,
+                      noticeMessage: _isTurnLimitReached
+                          ? _turnLimitMessage
+                          : _bannerNotice,
+                      noticeType: _isTurnLimitReached
+                          ? AiBannerNoticeType.warning
+                          : _bannerNoticeType,
+                      isInputDisabled: _isTurnLimitReached,
+                      mode: widget.geminiController.estimationMode,
                       thinkingProfile: thinkingProfile,
-                      selectedThinkingId: _selectedThinkingId,
+                      selectedThinkingId:
+                          widget.geminiController.selectedThinkingId,
                       onRemoveImage: (index) =>
                           setState(() => _attachedImages.removeAt(index)),
-                      onModeChanged: (value) => setState(() => _mode = value),
+                      onModeChanged: (value) =>
+                          widget.geminiController.setEstimationMode(value),
                       onThinkingChanged: (value) =>
-                          setState(() => _selectedThinkingId = value),
+                          widget.geminiController.setThinkingId(value),
                       onCaptureCamera: _captureFromCamera,
                       onPickGallery: _pickFromGallery,
                       onSend: _sendRequest,

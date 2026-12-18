@@ -21,6 +21,15 @@ class GeminiSettingsController extends ChangeNotifier with SafeChangeNotifier {
     _model = (savedModel != null && savedModel.trim().isNotEmpty)
         ? savedModel
         : defaultModel;
+    final savedMode = _preferences?.getString(PreferenceKeys.aiEstimationMode);
+    _estimationMode = AiEstimationMode.values.firstWhere(
+      (m) => m.name == savedMode,
+      orElse: () => AiEstimationMode.estimate,
+    );
+    final savedThinking = _preferences?.getString(PreferenceKeys.aiThinkingId);
+    _thinkingId = (savedThinking != null && savedThinking.trim().isNotEmpty)
+        ? savedThinking.trim()
+        : null;
   }
 
   static const String defaultModel = 'gemini-3.1-flash-lite';
@@ -30,6 +39,8 @@ class GeminiSettingsController extends ChangeNotifier with SafeChangeNotifier {
 
   late String _apiKey;
   late String _model;
+  late AiEstimationMode _estimationMode;
+  String? _thinkingId;
   GeminiTestStatus _testStatus = GeminiTestStatus.idle;
   String? _statusMessage;
   bool? _apiThinkingSupported;
@@ -45,6 +56,18 @@ class GeminiSettingsController extends ChangeNotifier with SafeChangeNotifier {
         _model,
         apiThinkingSupported: _apiThinkingSupported,
       );
+  AiEstimationMode get estimationMode => _estimationMode;
+
+  /// 현재 모델의 생각 깊이 프로필에 맞는 선택 옵션 ID (미저장/미지원 시 모델 기본값)
+  String? get selectedThinkingId {
+    final profile = thinkingProfile;
+    if (profile.options.isEmpty) return null;
+    if (_thinkingId != null &&
+        profile.options.any((o) => o.id == _thinkingId)) {
+      return _thinkingId;
+    }
+    return profile.defaultOptionId;
+  }
 
   String? get aiUnavailableReason {
     if (_apiKey.trim().isEmpty) {
@@ -98,6 +121,21 @@ class GeminiSettingsController extends ChangeNotifier with SafeChangeNotifier {
     _apiThinkingSupported = null;
     safeNotify();
     await _preferences?.setString(PreferenceKeys.geminiModel, next);
+  }
+
+  Future<void> setEstimationMode(AiEstimationMode mode) async {
+    if (_estimationMode == mode) return;
+    _estimationMode = mode;
+    safeNotify();
+    await _preferences?.setString(PreferenceKeys.aiEstimationMode, mode.name);
+  }
+
+  Future<void> setThinkingId(String id) async {
+    final next = id.trim();
+    if (next.isEmpty || _thinkingId == next) return;
+    _thinkingId = next;
+    safeNotify();
+    await _preferences?.setString(PreferenceKeys.aiThinkingId, next);
   }
 
   Future<GeminiTestResult> testConnection() async {

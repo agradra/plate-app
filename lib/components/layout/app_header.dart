@@ -5,9 +5,11 @@ import '../common/expanding_segmented_bar.dart';
 import '../common/icons/bolt_icon.dart';
 import '../common/icons/dumbbell_icon.dart';
 import '../common/icons/utensils_icon.dart';
+import '../common/plate_title_logo.dart';
 
 /// 상단 공통 헤더
 /// - 배경색과 하단 보더 없이 투명하게 배치
+/// - 좌측: `PlateTitleLogo`
 /// - 우측: `ExpandingSegmentedBar` (설정 · 운동 · 식단 탭 전환)
 class AppHeader extends StatefulWidget {
   const AppHeader({
@@ -67,9 +69,21 @@ class _AppHeaderState extends State<AppHeader> {
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
+              // 좌측: 플레이트 타이틀 로고 (우측 세그먼트 바 내부 아이콘과 시각적 균형 맞춤)
+              const Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: PlateTitleLogo(
+                    key: Key('app_header_logo'),
+                    height: 24.0,
+                  ),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
               // 우측: 설정 · 운동 · 식단 세그먼트 바
               ExpandingSegmentedBar<AppTab>(
                 selectedValue: widget.currentTab,

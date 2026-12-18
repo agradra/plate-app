@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:plate_app/app.dart';
 import 'package:plate_app/components/common/expanding_segmented_bar.dart';
+import 'package:plate_app/components/common/plate_title_logo.dart';
 import 'package:plate_app/components/common/icons/bolt_icon.dart';
 import 'package:plate_app/components/common/icons/dumbbell_icon.dart';
 import 'package:plate_app/components/common/icons/utensils_icon.dart';
@@ -16,9 +17,13 @@ void main() {
 
     // 기본 시작 탭: 식단
     expect(find.byKey(const Key('diet_progress_header')), findsOneWidget);
+    final navWorkoutIcon = find.descendant(
+      of: find.byKey(const Key('nav_tab_workout')),
+      matching: find.byType(DumbbellIcon),
+    );
     expect(tester.widget<UtensilsIcon>(find.byType(UtensilsIcon)).isActive, isTrue);
     expect(
-      tester.widget<DumbbellIcon>(find.byType(DumbbellIcon)).isActive,
+      tester.widget<DumbbellIcon>(navWorkoutIcon).isActive,
       isFalse,
     );
     expect(tester.widget<BoltIcon>(find.byType(BoltIcon)).isActive, isFalse);
@@ -28,7 +33,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Coming Soon'), findsOneWidget);
     expect(
-      tester.widget<DumbbellIcon>(find.byType(DumbbellIcon)).isActive,
+      tester.widget<DumbbellIcon>(navWorkoutIcon).isActive,
       isTrue,
     );
     expect(
@@ -67,6 +72,15 @@ void main() {
     final barRect = tester.getRect(barFinder);
     expect(barRect.top, lessThan(780 / 2));
     expect(barRect.right, greaterThan(300));
+
+    // 상단 헤더 좌측 타이틀 로고 배치 확인
+    final logoFinder = find.byKey(const Key('app_header_logo'));
+    expect(logoFinder, findsOneWidget);
+    expect(find.byType(PlateTitleLogo), findsOneWidget);
+    final logoRect = tester.getRect(logoFinder);
+    expect(logoRect.left, closeTo(16.0, 1.0));
+    expect(logoRect.right, lessThan(barRect.left));
+    expect(logoRect.center.dy, closeTo(barRect.center.dy, 2.0));
 
     final initialSettingsWidth =
         tester.getSize(find.byKey(const Key('nav_tab_settings'))).width;
@@ -429,5 +443,36 @@ void main() {
 
     expect(settings.carbsPercent, lessThan(100));
     expect(settings.carbsPercent + settings.proteinPercent + settings.fatPercent, 100);
+  });
+
+  testWidgets('입력창 포커스 상태에서 바깥 영역이나 다른 버튼을 탭하면 포커스가 해제된다', (tester) async {
+    await tester.pumpWidget(const PlateApp());
+    await tester.pumpAndSettle();
+
+    // 설정 탭으로 이동해 목표 칼로리 입력창에 포커스
+    await tester.tap(find.byKey(const Key('nav_tab_settings')));
+    await tester.pumpAndSettle();
+
+    final caloriesInput = find.byKey(const Key('target_calories_input'));
+    await tester.tap(caloriesInput);
+    await tester.pumpAndSettle();
+
+    final inputWidget = tester.widget<TextField>(caloriesInput);
+    expect(inputWidget.focusNode?.hasFocus, isTrue);
+
+    // 입력창 바깥 영역(카드 제목) 탭 -> 포커스 해제
+    await tester.tap(find.text('목표 칼로리'));
+    await tester.pumpAndSettle();
+    expect(inputWidget.focusNode?.hasFocus, isFalse);
+
+    // 다시 포커스 후 다른 버튼(식단 탭) 탭 -> 포커스 해제 및 탭 전환 정상 동작
+    await tester.tap(caloriesInput);
+    await tester.pumpAndSettle();
+    expect(inputWidget.focusNode?.hasFocus, isTrue);
+
+    await tester.tap(find.byKey(const Key('nav_tab_diet')));
+    await tester.pumpAndSettle();
+    expect(inputWidget.focusNode?.hasFocus, isFalse);
+    expect(find.byKey(const Key('diet_progress_header')), findsOneWidget);
   });
 }

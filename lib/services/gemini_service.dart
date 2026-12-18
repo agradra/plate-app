@@ -76,13 +76,21 @@ typedef GeminiHttpPostBytes = Future<GeminiHttpResponse> Function(
   Uint8List bytes, {
   AiCancelToken? cancelToken,
 });
+typedef GeminiHttpPostStream = Future<GeminiHttpResponse> Function(
+  Uri uri,
+  Map<String, String> headers,
+  String body, {
+  required void Function(String data) onSseData,
+  AiCancelToken? cancelToken,
+});
 
-/// Gemini REST API 연결 검증, Files API 업로드, 구조화 식단 분석 서비스
+/// Gemini REST API 연결 검증, Files API 업로드, 구조화 식단 분석(SSE 스트리밍) 서비스
 class GeminiService {
   const GeminiService({
     this.httpGet,
     this.httpPost,
     this.httpPostBytes,
+    this.httpPostStream,
     this.retryDelay = const Duration(seconds: 2),
     this.maxOverloadRetries = 10,
   });
@@ -90,6 +98,7 @@ class GeminiService {
   final GeminiHttpGet? httpGet;
   final GeminiHttpPost? httpPost;
   final GeminiHttpPostBytes? httpPostBytes;
+  final GeminiHttpPostStream? httpPostStream;
   final Duration retryDelay;
   final int maxOverloadRetries;
 
@@ -156,6 +165,70 @@ class GeminiService {
       Uint8List.fromList(utf8.encode(body)),
       cancelToken: cancelToken,
     );
+  }
+
+  static Future<GeminiHttpResponse> _defaultHttpPostStream(
+    Uri uri,
+    Map<String, String> headers,
+    String body, {
+    required void Function(String data) onSseData,
+    AiCancelToken? cancelToken,
+  }) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
+    final unsubscribe =
+        cancelToken?.onCancel(() => client.close(force: true));
+    try {
+      final bytes = Uint8List.fromList(utf8.encode(body));
+      final request = await client.postUrl(uri);
+      headers.forEach(request.headers.set);
+      request.contentLength = bytes.length;
+      request.add(bytes);
+      final response =
+          await request.close().timeout(const Duration(seconds: 120));
+
+      if (response.statusCode != 200) {
+        final errorBody = await response
+            .transform(utf8.decoder)
+            .join()
+            .timeout(const Duration(seconds: 30));
+        return GeminiHttpResponse(
+          statusCode: response.statusCode,
+          body: errorBody,
+        );
+      }
+
+      final dataLines = <String>[];
+      void flushEvent() {
+        if (dataLines.isEmpty) return;
+        final payload = dataLines.join('\n').trim();
+        dataLines.clear();
+        if (payload.isNotEmpty && payload != '[DONE]') {
+          onSseData(payload);
+        }
+      }
+
+      final lineStream = response
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .timeout(const Duration(seconds: 120));
+
+      await for (final line in lineStream) {
+        if (cancelToken?.isCancelled ?? false) {
+          throw const AiCancelledException();
+        }
+        if (line.isEmpty) {
+          flushEvent();
+        } else if (line.startsWith('data:')) {
+          dataLines.add(line.substring(5).trimLeft());
+        }
+      }
+      flushEvent();
+
+      return const GeminiHttpResponse(statusCode: 200, body: '');
+    } finally {
+      unsubscribe?.call();
+      client.close(force: true);
+    }
   }
 
   String _normalizeModel(String model) {
@@ -484,6 +557,7 @@ class GeminiService {
     Map<String, dynamic>? thinkingConfig,
     AiCancelToken? cancelToken,
     VoidCallback? onOverloadedRetry,
+    void Function(String thoughtText)? onThoughtUpdate,
   }) async {
     final trimmedKey = apiKey.trim();
     final normalizedModel = _normalizeModel(model);
@@ -495,20 +569,31 @@ class GeminiService {
       throw const GeminiApiException('설정 탭에서 Gemini 모델명을 입력해 주세요');
     }
 
-    final uri = Uri.parse(
-      'https://generativelanguage.googleapis.com/v1beta/models/'
-      '${Uri.encodeComponent(normalizedModel)}:generateContent'
-      '?key=${Uri.encodeQueryComponent(trimmedKey)}',
-    );
+    final useStreaming = httpPostStream != null || httpPost == null;
+    final uri = useStreaming
+        ? Uri.parse(
+            'https://generativelanguage.googleapis.com/v1beta/models/'
+            '${Uri.encodeComponent(normalizedModel)}:streamGenerateContent'
+            '?alt=sse&key=${Uri.encodeQueryComponent(trimmedKey)}',
+          )
+        : Uri.parse(
+            'https://generativelanguage.googleapis.com/v1beta/models/'
+            '${Uri.encodeComponent(normalizedModel)}:generateContent'
+            '?key=${Uri.encodeQueryComponent(trimmedKey)}',
+          );
 
     final systemInstruction = _buildSystemInstruction(mode: mode);
 
     final generationConfig = <String, dynamic>{
       'responseMimeType': 'application/json',
-      'responseSchema': _buildResponseSchema(),
+      'responseSchema': _buildResponseSchema(mode: mode),
     };
     if (thinkingConfig != null && thinkingConfig.isNotEmpty) {
-      generationConfig['thinkingConfig'] = thinkingConfig;
+      final effectiveThinking = Map<String, dynamic>.from(thinkingConfig);
+      if (useStreaming && effectiveThinking['thinkingBudget'] != 0) {
+        effectiveThinking['includeThoughts'] = true;
+      }
+      generationConfig['thinkingConfig'] = effectiveThinking;
     }
 
     final payload = jsonEncode({
@@ -524,6 +609,12 @@ class GeminiService {
     final payloadKb = (utf8.encode(payload).length / 1024).toStringAsFixed(1);
     final headers = <String, String>{'Content-Type': 'application/json'};
 
+    final thoughtBuffer = StringBuffer();
+    final streamTextBuffer = StringBuffer();
+    String? streamFinishReason;
+    String? streamBlockReason;
+    var hasStreamCandidate = false;
+
     return _executeWithOverloadRetry<AiAnalysisResponse>(
       operationLabel: '분석',
       apiKeyForRedaction: trimmedKey,
@@ -532,15 +623,79 @@ class GeminiService {
       onOverloadedRetry: onOverloadedRetry,
       timeoutUserMessage: '응답 시간이 초과되었습니다. 다시 시도해 주세요',
       networkUserMessage: '네트워크 오류가 발생했습니다',
-      send: () => (httpPost ?? _defaultHttpPost)(
-        uri,
-        headers,
-        payload,
-        cancelToken: cancelToken,
-      ),
+      send: () {
+        if (!useStreaming) {
+          return (httpPost ?? _defaultHttpPost)(
+            uri,
+            headers,
+            payload,
+            cancelToken: cancelToken,
+          );
+        }
+        thoughtBuffer.clear();
+        streamTextBuffer.clear();
+        streamFinishReason = null;
+        streamBlockReason = null;
+        hasStreamCandidate = false;
+        return (httpPostStream ?? _defaultHttpPostStream)(
+          uri,
+          headers,
+          payload,
+          cancelToken: cancelToken,
+          onSseData: (data) {
+            final chunk = _tryDecodeMap(data);
+            if (chunk == null) return;
+            final promptFeedback = chunk['promptFeedback'];
+            if (promptFeedback is Map &&
+                promptFeedback['blockReason'] != null) {
+              streamBlockReason = promptFeedback['blockReason'].toString();
+            }
+            final candidates = chunk['candidates'] as List?;
+            if (candidates == null || candidates.isEmpty) return;
+            hasStreamCandidate = true;
+            final firstCandidate = candidates.first as Map?;
+            final reason = firstCandidate?['finishReason']?.toString();
+            if (reason != null && reason.isNotEmpty) {
+              streamFinishReason = reason;
+            }
+            final content = firstCandidate?['content'] as Map?;
+            final parts = content?['parts'] as List?;
+            if (parts == null) return;
+            for (final part in parts) {
+              if (part is! Map || part['text'] is! String) continue;
+              final text = part['text'] as String;
+              if (part['thought'] == true) {
+                thoughtBuffer.write(text);
+                onThoughtUpdate?.call(thoughtBuffer.toString());
+              } else {
+                streamTextBuffer.write(text);
+              }
+            }
+          },
+        );
+      },
       onSuccess: (response, elapsedMs) {
         AppLogger.info('Gemini 응답 수신 (${elapsedMs}ms, ${payloadKb}KB)');
-        return _parseAnalysisResponse(response.body);
+        if (!useStreaming) {
+          return _parseAnalysisResponse(response.body);
+        }
+        if (streamBlockReason != null) {
+          throw GeminiApiException(
+            '안전 정책($streamBlockReason)으로 인해 응답이 차단되었습니다',
+            detailLog: 'Gemini SSE promptFeedback 차단: $streamBlockReason',
+          );
+        }
+        if (!hasStreamCandidate && streamTextBuffer.isEmpty) {
+          throw const GeminiApiException(
+            'AI 응답을 해석할 수 없습니다',
+            detailLog: 'Gemini SSE 응답에 candidates가 없습니다',
+          );
+        }
+        return _parseStructuredJsonText(
+          streamTextBuffer.toString(),
+          finishReason: streamFinishReason,
+          rawBodyForLog: streamTextBuffer.toString(),
+        );
       },
       onHttpError: (code, status, message) {
         if (code == 400 || code == 401 || code == 403) {
@@ -607,55 +762,88 @@ class GeminiService {
     required AiEstimationMode mode,
   }) {
     final modeRule = mode == AiEstimationMode.estimate
-        ? '특정 영양소 수치가 애매하거나 사진/설명으로 정확히 알기 어려울 때도 일반적인 평균치를 합리적으로 추정해 채워 넣으세요.'
-        : '특정 영양소 수치가 애매하거나 확실하지 않을 때는 추측하지 말고 해당 필드를 반드시 null로 비워 두세요.';
+        ? '분량이나 조리법이 정확히 명시되지 않아도 일반적인 1인분(한국 식단 기준) 평균 영양성분을 바탕으로 모든 영양소 필드를 합리적으로 추정해 채워 넣으세요. 실제로 0에 가까운 성분이 아닌 이상, 모른다는 이유로 0을 채우지 마세요.'
+        : '특정 영양소 수치가 애매하거나 확실하지 않을 때는 0으로 채우지 말고 해당 필드를 반드시 null로 비워 두세요.';
 
     return '''
-당신은 식단 영양 분석 도우미입니다. 사용자가 입력한 음식 설명이나 사진을 분석해 반드시 지정된 JSON 스키마로만 응답하세요.
+당신은 한국 식단 전문 영양 분석 도우미입니다. 사용자가 입력한 음식 설명이나 사진을 분석해 반드시 지정된 JSON 스키마로만 응답하세요.
 - 음식은 한 개 이상일 수 있으며, 여러 음식이 포함된 경우 foods 배열에 음식별로 각각 항목을 나누어 담으세요.
-- 사용자가 기존 입력된 음식의 수정이나 보완을 요청하는 답장을 보낸 경우, 기존 foods 배열을 바탕으로 수정이 반영된 전체 foods 배열을 다시 반환하세요.
+- 각 음식의 재료와 조리법에 맞게 음식별 고유한 영양소를 개별적으로 추정하세요. 서로 다른 음식에 동일한 영양소 수치를 복사해 넣지 마세요.
+- 모든 음식은 영양학적 일관성을 지켜야 합니다: calories ≈ carbs*4 + protein*4 + fat*9, sugar <= carbs, saturatedFat + transFat <= fat.
+- 사용자가 기존 입력된 음식의 수정이나 보완을 요청하는 답장을 보낸 경우, 최초 사용자 입력과 수정 요청을 반영한 전체 foods 배열을 반환하세요. 기존 목록에 비현실적이거나 누락된 수치가 있다면 그대로 복사하지 말고 올바르게 다시 계산하세요.
 - $modeRule
 - explanation에는 분석 근거, 가정한 분량, 안내 사항을 한국어로 1~3문장으로 간결하게 작성하세요.
 - memo는 필요 시 간단한 1줄 메모를 넣고, 불필요하면 빈 문자열로 두세요.
 ''';
   }
 
-  Map<String, dynamic> _buildResponseSchema() {
-    Map<String, dynamic> nullableNumber(String description) => {
+  Map<String, dynamic> _buildResponseSchema({
+    required AiEstimationMode mode,
+  }) {
+    final isEstimate = mode == AiEstimationMode.estimate;
+    Map<String, dynamic> numberField(String description) => {
           'type': 'NUMBER',
-          'nullable': true,
+          'nullable': !isEstimate,
           'description': description,
         };
 
     return {
       'type': 'OBJECT',
+      'propertyOrdering': ['explanation', 'foods'],
       'properties': {
         'explanation': {
           'type': 'STRING',
-          'description': '사용자에게 보여줄 간결한 분석 설명 및 안내',
+          'description': '사용자에게 보여줄 간결한 분석 설명, 가정한 분량 및 안내',
         },
         'foods': {
           'type': 'ARRAY',
           'items': {
             'type': 'OBJECT',
+            'propertyOrdering': [
+              'name',
+              'calories',
+              'carbs',
+              'sugar',
+              'protein',
+              'fat',
+              'saturatedFat',
+              'transFat',
+              'sodium',
+              'cholesterol',
+              'memo',
+            ],
             'properties': {
               'name': {'type': 'STRING', 'description': '음식 이름'},
-              'calories': nullableNumber('총 열량 (kcal)'),
-              'carbs': nullableNumber('탄수화물 (g)'),
-              'sugar': nullableNumber('당류 (g)'),
-              'protein': nullableNumber('단백질 (g)'),
-              'fat': nullableNumber('지방 (g)'),
-              'saturatedFat': nullableNumber('포화지방 (g)'),
-              'transFat': nullableNumber('트랜스지방 (g)'),
-              'sodium': nullableNumber('나트륨 (mg)'),
-              'cholesterol': nullableNumber('콜레스테롤 (mg)'),
+              'calories':
+                  numberField('총 열량 (kcal, carbs*4 + protein*4 + fat*9와 일관)'),
+              'carbs': numberField('탄수화물 (g)'),
+              'sugar': numberField('당류 (g, 탄수화물 이하)'),
+              'protein': numberField('단백질 (g)'),
+              'fat': numberField('지방 (g)'),
+              'saturatedFat': numberField('포화지방 (g, 지방 이하)'),
+              'transFat': numberField('트랜스지방 (g, 지방 이하)'),
+              'sodium': numberField('나트륨 (mg)'),
+              'cholesterol': numberField('콜레스테롤 (mg)'),
               'memo': {
                 'type': 'STRING',
                 'nullable': true,
                 'description': '선택적 간단 메모',
               },
             },
-            'required': ['name'],
+            'required': isEstimate
+                ? [
+                    'name',
+                    'calories',
+                    'carbs',
+                    'sugar',
+                    'protein',
+                    'fat',
+                    'saturatedFat',
+                    'transFat',
+                    'sodium',
+                    'cholesterol',
+                  ]
+                : ['name'],
           },
         },
       },
@@ -695,11 +883,23 @@ class GeminiService {
       }
     }
 
-    var rawText = textBuffer.toString().trim();
+    return _parseStructuredJsonText(
+      textBuffer.toString(),
+      finishReason: finishReason,
+      rawBodyForLog: responseBody,
+    );
+  }
+
+  AiAnalysisResponse _parseStructuredJsonText(
+    String text, {
+    String? finishReason,
+    required String rawBodyForLog,
+  }) {
+    var rawText = text.trim();
     if (rawText.isEmpty && finishReason != null && finishReason != 'STOP') {
       throw GeminiApiException(
         'AI 응답이 중단되었습니다 ($finishReason)',
-        detailLog: 'Gemini finishReason=$finishReason: $responseBody',
+        detailLog: 'Gemini finishReason=$finishReason: $rawBodyForLog',
       );
     }
     if (rawText.startsWith('```')) {
