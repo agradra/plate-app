@@ -15,6 +15,7 @@ class PlatePopupRequest {
     this.title,
     this.barrierDismissible = true,
     this.showCloseButton = true,
+    this.trailingAction,
     this.allowExpand = true,
     this.fitContent = false,
   });
@@ -25,6 +26,7 @@ class PlatePopupRequest {
   final String? title;
   final bool barrierDismissible;
   final bool showCloseButton;
+  final Widget? trailingAction;
   final bool allowExpand;
   final bool fitContent;
 }

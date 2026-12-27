@@ -22,6 +22,7 @@ class PlateSidePopupRequest {
     this.title,
     this.barrierDismissible = true,
     this.showCloseButton = true,
+    this.onClosed,
   });
 
   final PlateSidePopupBuilder builder;
@@ -30,6 +31,7 @@ class PlateSidePopupRequest {
   final String? title;
   final bool barrierDismissible;
   final bool showCloseButton;
+  final VoidCallback? onClosed;
 }
 
 /// 좌측 사이드바 팝업 열기/닫기 상태를 관리하는 컨트롤러
@@ -70,7 +72,7 @@ class PlateSidePopupScope extends InheritedNotifier<PlateSidePopupController> {
 
   static PlateSidePopupController of(BuildContext context) {
     final scope =
-        context.dependOnInheritedWidgetOfExactType<PlateSidePopupScope>();
+        context.getInheritedWidgetOfExactType<PlateSidePopupScope>();
     assert(scope != null, 'PlateSidePopupScope가 상위 트리에 존재해야 합니다.');
     return scope!.notifier!;
   }
@@ -98,9 +100,10 @@ class PlateSidePopupHost extends StatefulWidget {
 class _PlateSidePopupHostState extends State<PlateSidePopupHost>
     with SingleTickerProviderStateMixin {
   late final AnimationController _animController;
+  final ValueNotifier<double> _dragDismissOffset = ValueNotifier<double>(0.0);
+  late final Listenable _drawerAnimation;
   bool _lastIsOpen = false;
   PlateSidePopupRequest? _lastRequest;
-  double _dragDismissOffset = 0.0; // 음수 방향(좌측으로 밀기)을 양수 크기로 저장
   int _dismissSeq = 0;
 
   @override
@@ -111,6 +114,7 @@ class _PlateSidePopupHostState extends State<PlateSidePopupHost>
       duration: AppMotion.page,
       value: widget.controller.isOpen ? 1.0 : 0.0,
     );
+    _drawerAnimation = Listenable.merge([_animController, _dragDismissOffset]);
     _lastIsOpen = widget.controller.isOpen;
     _lastRequest = widget.controller.activeRequest;
     widget.controller.addListener(_handleControllerChange);
@@ -124,7 +128,7 @@ class _PlateSidePopupHostState extends State<PlateSidePopupHost>
       widget.controller.addListener(_handleControllerChange);
       _lastIsOpen = widget.controller.isOpen;
       _lastRequest = widget.controller.activeRequest;
-      _dragDismissOffset = 0.0;
+      _dragDismissOffset.value = 0.0;
       _dismissSeq++;
       _animController.value = _lastIsOpen ? 1.0 : 0.0;
     }
@@ -132,9 +136,11 @@ class _PlateSidePopupHostState extends State<PlateSidePopupHost>
 
   void _handleControllerChange() {
     final request = widget.controller.activeRequest;
-    if (!identical(request, _lastRequest)) {
+    final previousRequest = _lastRequest;
+    final requestChanged = !identical(request, previousRequest);
+    if (requestChanged) {
       _lastRequest = request;
-      _dragDismissOffset = 0.0;
+      _dragDismissOffset.value = 0.0;
     }
 
     final isOpen = widget.controller.isOpen;
@@ -142,8 +148,12 @@ class _PlateSidePopupHostState extends State<PlateSidePopupHost>
     _lastIsOpen = isOpen;
 
     if (isOpen) {
+      final interruptedClosing = _animController.status == AnimationStatus.reverse;
       _dismissSeq++;
-      _dragDismissOffset = 0.0;
+      _dragDismissOffset.value = 0.0;
+      if (interruptedClosing && requestChanged) {
+        previousRequest?.onClosed?.call();
+      }
       _animController.animateTo(
         1.0,
         duration: AppMotion.page,
@@ -151,6 +161,7 @@ class _PlateSidePopupHostState extends State<PlateSidePopupHost>
       );
     } else {
       final seq = ++_dismissSeq;
+      final closingRequest = _lastRequest;
       final startProgress = _animController.value;
       final durationMs = (AppMotion.page.inMilliseconds * startProgress)
           .round()
@@ -163,8 +174,9 @@ class _PlateSidePopupHostState extends State<PlateSidePopupHost>
       )
           .whenComplete(() {
         if (mounted && seq == _dismissSeq && !widget.controller.isOpen) {
-          _dragDismissOffset = 0.0;
+          _dragDismissOffset.value = 0.0;
           widget.controller.clearAfterDismiss();
+          closingRequest?.onClosed?.call();
         }
       });
     }
@@ -172,44 +184,37 @@ class _PlateSidePopupHostState extends State<PlateSidePopupHost>
 
   void _closeFromDrag(double drawerWidth) {
     final startProgress = drawerWidth > 0
-        ? (1.0 - _dragDismissOffset / drawerWidth).clamp(0.0, 1.0)
+        ? (1.0 - _dragDismissOffset.value / drawerWidth).clamp(0.0, 1.0)
         : 0.0;
     _animController.value = startProgress;
-    setState(() {
-      _dragDismissOffset = 0.0;
-    });
+    _dragDismissOffset.value = 0.0;
     widget.controller.close();
   }
 
   void _handleDragUpdate(DragUpdateDetails details, double drawerWidth) {
     final dx = details.delta.dx;
-    setState(() {
-      _dragDismissOffset =
-          (_dragDismissOffset - dx).clamp(0.0, drawerWidth);
-    });
+    _dragDismissOffset.value =
+        (_dragDismissOffset.value - dx).clamp(0.0, drawerWidth);
   }
 
   void _handleDragEnd(DragEndDetails details, double drawerWidth) {
     final velocity = details.primaryVelocity ?? 0.0;
-    if (velocity < -300 || _dragDismissOffset > drawerWidth * 0.28) {
+    if (velocity < -300 || _dragDismissOffset.value > drawerWidth * 0.28) {
       _closeFromDrag(drawerWidth);
     } else {
-      setState(() {
-        _dragDismissOffset = 0.0;
-      });
+      _dragDismissOffset.value = 0.0;
     }
   }
 
   void _handleDragCancel() {
-    if (_dragDismissOffset == 0.0) return;
-    setState(() {
-      _dragDismissOffset = 0.0;
-    });
+    if (_dragDismissOffset.value == 0.0) return;
+    _dragDismissOffset.value = 0.0;
   }
 
   @override
   void dispose() {
     widget.controller.removeListener(_handleControllerChange);
+    _dragDismissOffset.dispose();
     _animController.dispose();
     super.dispose();
   }
@@ -242,6 +247,9 @@ class _PlateSidePopupHostState extends State<PlateSidePopupHost>
                                   request.widthFactor.clamp(0.4, 0.95))
                               .clamp(minFactorWidth, constraints.maxWidth);
 
+                      final topInset = MediaQuery.paddingOf(context).top;
+                      final drawerHeight =
+                          math.max(0.0, constraints.maxHeight - topInset);
                       final bodyContent = request.builder(
                         context,
                         widget.controller.close,
@@ -254,34 +262,46 @@ class _PlateSidePopupHostState extends State<PlateSidePopupHost>
                           right: Radius.circular(AppSpacing.radiusLg),
                         ),
                         clipBehavior: Clip.antiAlias,
-                        child: SizedBox(
-                          width: drawerWidth,
-                          height: constraints.maxHeight,
-                          child: SafeArea(
-                            right: false,
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      if (request.showCloseButton ||
-                                          request.title != null)
-                                        Padding(
-                                          padding: const EdgeInsets.fromLTRB(
-                                            AppSpacing.md,
-                                            AppSpacing.sm,
-                                            AppSpacing.xs,
-                                            AppSpacing.sm,
-                                          ),
-                                          child: SizedBox(
-                                            height: 40,
-                                            child: Row(
-                                              children: [
-                                                if (request.showCloseButton)
-                                                  GestureDetector(
+                        child: CustomPaint(
+                          foregroundPainter: const _SideRoundedBorderPainter(
+                            radius: AppSpacing.radiusLg,
+                            color: AppColors.surfaceBorder,
+                          ),
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.translucent,
+                            onHorizontalDragUpdate: (d) =>
+                                _handleDragUpdate(d, drawerWidth),
+                            onHorizontalDragEnd: (d) =>
+                                _handleDragEnd(d, drawerWidth),
+                            onHorizontalDragCancel: _handleDragCancel,
+                            child: SizedBox(
+                              width: drawerWidth,
+                              height: drawerHeight,
+                              child: SafeArea(
+                                top: false,
+                                right: false,
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    if (request.showCloseButton ||
+                                        request.title != null)
+                                      Padding(
+                                        padding: const EdgeInsets.fromLTRB(
+                                          AppSpacing.md,
+                                          AppSpacing.sm,
+                                          AppSpacing.xs,
+                                          AppSpacing.sm,
+                                        ),
+                                        child: SizedBox(
+                                          height: 40,
+                                          child: Row(
+                                            children: [
+                                              if (request.showCloseButton)
+                                                Semantics(
+                                                  button: true,
+                                                  label: '닫기',
+                                                  child: GestureDetector(
                                                     key: const Key(
                                                       'plate_side_popup_close',
                                                     ),
@@ -302,72 +322,45 @@ class _PlateSidePopupHostState extends State<PlateSidePopupHost>
                                                       ),
                                                     ),
                                                   ),
-                                                if (request.title != null) ...[
-                                                  if (request.showCloseButton)
-                                                    const SizedBox(
-                                                      width: AppSpacing.xs,
-                                                    ),
-                                                  Expanded(
-                                                    child: Text(
-                                                      request.title!,
-                                                      style: AppTypography
-                                                          .titleMedium,
-                                                      maxLines: 1,
-                                                      overflow:
-                                                          TextOverflow.ellipsis,
-                                                    ),
+                                                ),
+                                              if (request.title != null) ...[
+                                                if (request.showCloseButton)
+                                                  const SizedBox(
+                                                    width: AppSpacing.xs,
                                                   ),
-                                                ] else
-                                                  const Spacer(),
-                                              ],
-                                            ),
-                                          ),
-                                        ),
-                                      Expanded(child: bodyContent),
-                                    ],
-                                  ),
-                                ),
-                                // 우측 세로 드래그 핸들 영역 (좌측으로 밀어 닫기)
-                                GestureDetector(
-                                  key: const Key('plate_side_popup_drag_area'),
-                                  behavior: HitTestBehavior.opaque,
-                                  onHorizontalDragUpdate: (d) =>
-                                      _handleDragUpdate(d, drawerWidth),
-                                  onHorizontalDragEnd: (d) =>
-                                      _handleDragEnd(d, drawerWidth),
-                                  onHorizontalDragCancel: _handleDragCancel,
-                                  child: SizedBox(
-                                    width: 18,
-                                    child: Center(
-                                      child: Container(
-                                        key: const Key(
-                                          'plate_side_popup_drag_handle',
-                                        ),
-                                        width: 4,
-                                        height: 36,
-                                        decoration: BoxDecoration(
-                                          color: AppColors.borderStrong,
-                                          borderRadius: BorderRadius.circular(
-                                            AppSpacing.radiusFull,
+                                                Expanded(
+                                                  child: Text(
+                                                    request.title!,
+                                                    style: AppTypography
+                                                        .titleMedium,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                  ),
+                                                ),
+                                              ] else
+                                                const Spacer(),
+                                            ],
                                           ),
                                         ),
                                       ),
-                                    ),
-                                  ),
+                                    Expanded(child: bodyContent),
+                                  ],
                                 ),
-                              ],
+                              ),
                             ),
                           ),
                         ),
                       );
 
                       return AnimatedBuilder(
-                        animation: _animController,
+                        animation: _drawerAnimation,
                         child: drawerChild,
                         builder: (context, cachedDrawer) {
                           final p = _animController.value;
+                          final dragOffset = _dragDismissOffset.value;
                           final dismissProgress = drawerWidth > 0
-                              ? (1.0 - (_dragDismissOffset / drawerWidth))
+                              ? (1.0 - (dragOffset / drawerWidth))
                                   .clamp(0.0, 1.0)
                               : 1.0;
 
@@ -387,10 +380,12 @@ class _PlateSidePopupHostState extends State<PlateSidePopupHost>
                                   ),
                                 ),
                               ),
-                              Align(
-                                alignment: Alignment.centerLeft,
+                              Positioned(
+                                top: topInset,
+                                left: 0,
+                                bottom: 0,
                                 child: Transform.translate(
-                                  offset: Offset(-_dragDismissOffset, 0),
+                                  offset: Offset(-dragOffset, 0),
                                   child: FractionalTranslation(
                                     translation: Offset(p - 1.0, 0),
                                     child: cachedDrawer,
@@ -421,5 +416,50 @@ class _PlateSidePopupHostState extends State<PlateSidePopupHost>
         );
       },
     );
+  }
+}
+
+class _SideRoundedBorderPainter extends CustomPainter {
+  const _SideRoundedBorderPainter({
+    required this.radius,
+    required this.color,
+  });
+
+  static const double _strokeWidth = 1.0;
+
+  final double radius;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 0 || size.height <= 0) return;
+    const half = _strokeWidth / 2;
+    final r = math.min(radius, math.min(size.width, size.height / 2));
+    if (r <= half) return;
+    final path = Path()
+      ..moveTo(0, half)
+      ..lineTo(size.width - r, half)
+      ..arcToPoint(
+        Offset(size.width - half, r),
+        radius: Radius.circular(r - half),
+        clockwise: true,
+      )
+      ..lineTo(size.width - half, size.height - r)
+      ..arcToPoint(
+        Offset(size.width - r, size.height - half),
+        radius: Radius.circular(r - half),
+        clockwise: true,
+      );
+
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = _strokeWidth;
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _SideRoundedBorderPainter oldDelegate) {
+    return oldDelegate.radius != radius || oldDelegate.color != color;
   }
 }

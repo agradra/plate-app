@@ -2,6 +2,7 @@ import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 import 'components/common/plate_toast.dart';
 import 'screens/main_shell.dart';
+import 'theme/app_motion.dart';
 import 'theme/app_theme.dart';
 
 /// 플레이트 루트 앱 위젯
@@ -16,6 +17,7 @@ class PlateApp extends StatelessWidget {
       return;
     }
 
+    final focusRender = primaryFocus.context?.findRenderObject();
     final hitResult = HitTestResult();
     WidgetsBinding.instance.hitTestInView(
       hitResult,
@@ -24,16 +26,9 @@ class PlateApp extends StatelessWidget {
     );
     for (final entry in hitResult.path) {
       final target = entry.target;
+      if (identical(target, focusRender)) return;
       if (target is RenderEditable) return;
       if (target is RenderTapRegion && target.groupId == EditableText) return;
-    }
-
-    final focusRender = primaryFocus.context?.findRenderObject();
-    if (focusRender is RenderBox && focusRender.hasSize) {
-      final rect = focusRender.localToGlobal(Offset.zero) & focusRender.size;
-      if (rect.contains(event.position)) {
-        return;
-      }
     }
 
     primaryFocus.unfocus();
@@ -44,7 +39,11 @@ class PlateApp extends StatelessWidget {
     return MaterialApp(
       title: '플레이트',
       debugShowCheckedModeBanner: false,
+      locale: const Locale('ko', 'KR'),
+      supportedLocales: const [Locale('ko', 'KR')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       theme: AppTheme.dark,
+      scrollBehavior: const PlateScrollBehavior(),
       builder: (context, child) => Listener(
         behavior: HitTestBehavior.translucent,
         onPointerDown: _handleGlobalPointerDown,

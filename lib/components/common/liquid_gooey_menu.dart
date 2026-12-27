@@ -44,6 +44,7 @@ class LiquidGooeyMenu extends StatefulWidget {
     this.edgePadding = 16.0,
     this.fill,
     this.iconColor,
+    this.boxShadow,
     this.spring = AppMotion.bouncySpring,
     this.triggerKey = const Key('gooey_menu_trigger'),
     this.onOpenChanged,
@@ -58,6 +59,7 @@ class LiquidGooeyMenu extends StatefulWidget {
   final double edgePadding;
   final Color? fill;
   final Color? iconColor;
+  final List<BoxShadow>? boxShadow;
   final SpringDescription spring;
   final Key? triggerKey;
   final ValueChanged<bool>? onOpenChanged;
@@ -89,6 +91,36 @@ class _LiquidGooeyMenuState extends State<LiquidGooeyMenu>
     );
   }
 
+  double? _cachedContrast;
+  ColorFilter? _cachedColorFilter;
+  double? _cachedBlur;
+  ImageFilter? _cachedImageFilter;
+
+  ColorFilter _resolveColorFilter() {
+    if (_cachedContrast != widget.contrast || _cachedColorFilter == null) {
+      _cachedContrast = widget.contrast;
+      _cachedColorFilter = ColorFilter.matrix(<double>[
+        1, 0, 0, 0, 0,
+        0, 1, 0, 0, 0,
+        0, 0, 1, 0, 0,
+        0, 0, 0, widget.contrast, -widget.contrast * 0.42 * 255.0,
+      ]);
+    }
+    return _cachedColorFilter!;
+  }
+
+  ImageFilter _resolveImageFilter() {
+    if (_cachedBlur != widget.blur || _cachedImageFilter == null) {
+      _cachedBlur = widget.blur;
+      _cachedImageFilter = ImageFilter.blur(
+        sigmaX: widget.blur,
+        sigmaY: widget.blur,
+        tileMode: TileMode.decal,
+      );
+    }
+    return _cachedImageFilter!;
+  }
+
   @override
   void didUpdateWidget(covariant LiquidGooeyMenu oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -104,7 +136,9 @@ class _LiquidGooeyMenuState extends State<LiquidGooeyMenu>
       _isOpen = false;
       _triggerController.value = 0.0;
       if (wasOpen) {
-        widget.onOpenChanged?.call(false);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) widget.onOpenChanged?.call(false);
+        });
       }
     }
   }
@@ -119,14 +153,17 @@ class _LiquidGooeyMenuState extends State<LiquidGooeyMenu>
   void _animateWithSpring(AnimationController controller, double target) {
     final disableAnimations =
         MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final useReduced = disableAnimations || target == 0.0;
     final effectiveSpring =
-        disableAnimations ? AppMotion.reducedOf(widget.spring) : widget.spring;
+        useReduced ? AppMotion.reducedOf(widget.spring) : widget.spring;
+    final initialVelocity =
+        target == 0.0 ? math.max(0.0, controller.velocity) : controller.velocity;
 
     final simulation = SpringSimulation(
       effectiveSpring,
       controller.value,
       target,
-      controller.velocity,
+      initialVelocity,
       tolerance: AppMotion.springTolerance,
     );
     controller.animateWith(simulation);
@@ -202,13 +239,8 @@ class _LiquidGooeyMenuState extends State<LiquidGooeyMenu>
     final totalWidth = (maxX - minX) + maxRadius * 2 + widget.edgePadding * 2;
     final totalHeight = (maxY - minY) + maxRadius * 2 + widget.edgePadding * 2;
 
-    // liquid-gooey 알파 대비 필터: alpha' = contrast * alpha - contrast * 0.42
-    final gooeyMatrix = ColorFilter.matrix(<double>[
-      1, 0, 0, 0, 0,
-      0, 1, 0, 0, 0,
-      0, 0, 1, 0, 0,
-      0, 0, 0, widget.contrast, -widget.contrast * 0.42 * 255.0,
-    ]);
+    final gooeyMatrix = _resolveColorFilter();
+    final gooeyBlur = _resolveImageFilter();
 
     return SizedBox(
       width: totalWidth,
@@ -217,12 +249,56 @@ class _LiquidGooeyMenuState extends State<LiquidGooeyMenu>
         animation: _mergedAnimation,
         builder: (context, _) {
           final isIdleClosed = !_isOpen &&
+              !_triggerController.isAnimating &&
               _triggerController.value.abs() < 0.005 &&
-              _itemControllers.every((c) => c.value.abs() < 0.005);
+              _itemControllers.every(
+                (c) => !c.isAnimating && c.value.abs() < 0.005,
+              );
 
           return Stack(
             clipBehavior: Clip.none,
             children: [
+              // 0. 미세 그림자 레이어 (Gooey 알파 필터 바깥에 배치해 블러가 잘리지 않게 유지)
+              if (widget.boxShadow != null && widget.boxShadow!.isNotEmpty)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        if (!isIdleClosed)
+                          for (var i = 0; i < widget.items.length; i++)
+                            _buildShadowBlob(
+                              centerX: anchorX +
+                                  widget.items[i].offset.dx *
+                                      math.max(0.0, _itemControllers[i].value),
+                              centerY: anchorY +
+                                  widget.items[i].offset.dy *
+                                      math.max(0.0, _itemControllers[i].value),
+                              diameter: widget.itemSize *
+                                  (0.7 +
+                                      0.3 *
+                                          math
+                                              .max(0.0, _itemControllers[i].value)
+                                              .clamp(0.0, 1.0)),
+                              opacity: math
+                                  .max(0.0, _itemControllers[i].value)
+                                  .clamp(0.0, 1.0),
+                              fill: effectiveFill,
+                              boxShadow: widget.boxShadow!,
+                            ),
+                        _buildShadowBlob(
+                          centerX: anchorX,
+                          centerY: anchorY,
+                          diameter: widget.buttonSize,
+                          opacity: 1.0,
+                          fill: effectiveFill,
+                          boxShadow: widget.boxShadow!,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
               // 1. Gooey 실루엣 레이어 (완전히 닫혀 정지한 상태에서는 GPU 블러 레이어 생략)
               if (isIdleClosed)
                 _buildGooeyBlob(
@@ -237,28 +313,16 @@ class _LiquidGooeyMenuState extends State<LiquidGooeyMenu>
                     child: ColorFiltered(
                       colorFilter: gooeyMatrix,
                       child: ImageFiltered(
-                        imageFilter: ImageFilter.blur(
-                          sigmaX: widget.blur,
-                          sigmaY: widget.blur,
-                          tileMode: TileMode.decal,
-                        ),
+                        imageFilter: gooeyBlur,
                         child: Stack(
                           clipBehavior: Clip.none,
                           children: [
                             for (var i = 0; i < widget.items.length; i++)
-                              _buildGooeyBlob(
-                                centerX: anchorX +
-                                    widget.items[i].offset.dx *
-                                        _itemControllers[i].value,
-                                centerY: anchorY +
-                                    widget.items[i].offset.dy *
-                                        _itemControllers[i].value,
-                                diameter: widget.itemSize *
-                                    (0.7 +
-                                        0.3 *
-                                            _itemControllers[i]
-                                                .value
-                                                .clamp(0.0, 1.0)),
+                              _buildItemBlob(
+                                item: widget.items[i],
+                                rawT: _itemControllers[i].value,
+                                anchorX: anchorX,
+                                anchorY: anchorY,
                                 color: effectiveFill,
                               ),
                             _buildGooeyBlob(
@@ -274,7 +338,7 @@ class _LiquidGooeyMenuState extends State<LiquidGooeyMenu>
                   ),
                 ),
 
-              // 2. 선명한 아이콘 & 터치 레이어 (블러 영향 없이 항상 또렷하게 유지)
+              // 2. 선명한 아이콘 & 터치 레이어 (닫힘 유휴 시 Offstage로 숨기되 아이콘 컨트롤러 연결 유지)
               for (var i = 0; i < widget.items.length; i++)
                 _buildCrispItemButton(
                   item: widget.items[i],
@@ -282,6 +346,7 @@ class _LiquidGooeyMenuState extends State<LiquidGooeyMenu>
                   anchorX: anchorX,
                   anchorY: anchorY,
                   iconColor: effectiveIconColor,
+                  offstage: isIdleClosed,
                 ),
 
               // 메인 + 트리거 버튼
@@ -317,6 +382,54 @@ class _LiquidGooeyMenuState extends State<LiquidGooeyMenu>
     );
   }
 
+  Widget _buildItemBlob({
+    required GooeyMenuItem item,
+    required double rawT,
+    required double anchorX,
+    required double anchorY,
+    required Color color,
+  }) {
+    final posT = math.max(0.0, rawT);
+    return _buildGooeyBlob(
+      centerX: anchorX + item.offset.dx * posT,
+      centerY: anchorY + item.offset.dy * posT,
+      diameter: widget.itemSize * (0.7 + 0.3 * posT.clamp(0.0, 1.0)),
+      color: color,
+    );
+  }
+
+  Widget _buildShadowBlob({
+    required double centerX,
+    required double centerY,
+    required double diameter,
+    required double opacity,
+    required Color fill,
+    required List<BoxShadow> boxShadow,
+  }) {
+    if (opacity <= 0.01) return const SizedBox.shrink();
+    final scaledShadows = opacity >= 0.99
+        ? boxShadow
+        : [
+            for (final s in boxShadow)
+              s.copyWith(
+                color: s.color.withValues(alpha: (s.color.a * opacity).clamp(0.0, 1.0)),
+              ),
+          ];
+    return Positioned(
+      left: centerX - diameter / 2,
+      top: centerY - diameter / 2,
+      width: diameter,
+      height: diameter,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: fill,
+          shape: BoxShape.circle,
+          boxShadow: scaledShadows,
+        ),
+      ),
+    );
+  }
+
   Widget _buildGooeyBlob({
     required double centerX,
     required double centerY,
@@ -343,38 +456,46 @@ class _LiquidGooeyMenuState extends State<LiquidGooeyMenu>
     required double anchorX,
     required double anchorY,
     required Color iconColor,
+    required bool offstage,
   }) {
-    final clampedT = rawT.clamp(0.0, 1.0);
-    final centerX = anchorX + item.offset.dx * rawT;
-    final centerY = anchorY + item.offset.dy * rawT;
+    final posT = math.max(0.0, rawT);
+    final iconOpacity = ((posT - 0.25) / 0.55).clamp(0.0, 1.0);
+    final centerX = anchorX + item.offset.dx * posT;
+    final centerY = anchorY + item.offset.dy * posT;
 
     return Positioned(
       left: centerX - widget.itemSize / 2,
       top: centerY - widget.itemSize / 2,
       width: widget.itemSize,
       height: widget.itemSize,
-      child: IgnorePointer(
-        ignoring: !_isOpen,
-        child: Opacity(
-          opacity: clampedT,
-          child: Semantics(
-            button: true,
-            label: item.label,
-            child: GestureDetector(
-              key: item.key,
-              behavior: HitTestBehavior.opaque,
-              onTap: () {
-                _setOpen(false);
-                item.onTap();
-              },
-              child: Center(
-                child: item.iconBuilder != null
-                    ? item.iconBuilder!(context, iconColor)
-                    : Icon(
-                        item.icon,
-                        size: 18,
-                        color: iconColor,
-                      ),
+      child: Offstage(
+        offstage: offstage,
+        child: IgnorePointer(
+          ignoring: !_isOpen,
+          child: ExcludeSemantics(
+            excluding: !_isOpen,
+            child: Opacity(
+              opacity: iconOpacity,
+              child: Semantics(
+                button: true,
+                label: item.label,
+                child: GestureDetector(
+                  key: item.key,
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    _setOpen(false);
+                    item.onTap();
+                  },
+                  child: Center(
+                    child: item.iconBuilder != null
+                        ? item.iconBuilder!(context, iconColor)
+                        : Icon(
+                            item.icon,
+                            size: 18,
+                            color: iconColor,
+                          ),
+                  ),
+                ),
               ),
             ),
           ),

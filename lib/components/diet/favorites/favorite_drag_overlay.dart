@@ -40,63 +40,80 @@ class FavoriteDragGhost extends StatelessWidget {
     }
     final local = stackBox.globalToLocal(dragCurrentGlobal);
 
-    final folder = folderAnchor;
-    if (folder != null) {
-      final maxTop = math.max(0.0, stackBox.size.height - 56.0);
-      return Positioned(
-        key: const Key('favorite_drag_ghost'),
-        left: AppSpacing.md,
-        right: AppSpacing.md,
-        top: (local.dy - 28).clamp(0.0, maxTop).toDouble(),
-        child: IgnorePointer(
-          child: Transform.scale(
-            scale: 1.03,
-            child: Opacity(
-              opacity: 0.94,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceSubtle,
-                  borderRadius: BorderRadius.circular(AppSpacing.bentoOuterRadius),
-                  boxShadow: [
-                    BoxShadow(
-                      color: AppColors.scrim.withValues(alpha: 0.55),
-                      blurRadius: 18,
-                      offset: const Offset(0, 10),
+    Widget wrapGhost({
+      required double top,
+      required Widget child,
+      Color? backgroundColor,
+    }) {
+      return Align(
+        alignment: Alignment.topCenter,
+        child: Transform.translate(
+          key: const Key('favorite_drag_ghost'),
+          offset: Offset(0, top),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
+            child: RepaintBoundary(
+              child: Transform.scale(
+                scale: 1.03,
+                child: Opacity(
+                  opacity: 0.94,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: backgroundColor,
+                      borderRadius:
+                          BorderRadius.circular(AppSpacing.bentoOuterRadius),
+                      boxShadow: [
+                        BoxShadow(
+                          color: AppColors.scrim.withValues(alpha: 0.55),
+                          blurRadius: 18,
+                          offset: const Offset(0, 10),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.md,
-                    vertical: 14,
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.folder_rounded,
-                        size: 20,
-                        color: AppColors.textPrimary,
-                      ),
-                      const SizedBox(width: AppSpacing.sm),
-                      Expanded(
-                        child: Text(
-                          folder.name,
-                          style: AppTypography.titleMedium,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      Text(
-                        '$folderItemCount개',
-                        style: AppTypography.caption.copyWith(
-                          color: AppColors.textSecondary,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                    ],
+                    child: child,
                   ),
                 ),
               ),
             ),
+          ),
+        ),
+      );
+    }
+
+    final folder = folderAnchor;
+    if (folder != null) {
+      final maxTop = math.max(0.0, stackBox.size.height - 56.0);
+      return wrapGhost(
+        top: (local.dy - 28).clamp(0.0, maxTop).toDouble(),
+        backgroundColor: AppColors.surfaceSubtle,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.md,
+            vertical: 14,
+          ),
+          child: Row(
+            children: [
+              Icon(
+                Icons.folder_rounded,
+                size: 20,
+                color: folder.color.color,
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: Text(
+                  folder.name,
+                  style: AppTypography.titleMedium,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              Text(
+                '$folderItemCount개',
+                style: AppTypography.caption.copyWith(
+                  color: AppColors.textSecondary,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
           ),
         ),
       );
@@ -107,66 +124,42 @@ class FavoriteDragGhost extends StatelessWidget {
     final extraCount = math.max(0, draggingCount - 1);
     final maxTop = math.max(0.0, stackBox.size.height - 72.0);
 
-    return Positioned(
-      key: const Key('favorite_drag_ghost'),
-      left: AppSpacing.md,
-      right: AppSpacing.md,
+    return wrapGhost(
       top: (local.dy - 36).clamp(0.0, maxTop).toDouble(),
-      child: IgnorePointer(
-        child: Transform.scale(
-          scale: 1.03,
-          child: Opacity(
-            opacity: 0.94,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(AppSpacing.bentoOuterRadius),
-                boxShadow: [
-                  BoxShadow(
-                    color: AppColors.scrim.withValues(alpha: 0.55),
-                    blurRadius: 18,
-                    offset: const Offset(0, 10),
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          MealBlockCard(
+            id: 'ghost_${anchor.id}',
+            name: anchor.name,
+            nutrition: anchor.nutrition,
+            settings: settings,
+            memo: anchor.memo,
+            backgroundColor: AppColors.surfaceSubtle,
+          ),
+          if (extraCount > 0)
+            Positioned(
+              right: 12,
+              top: -8,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 3,
+                ),
+                decoration: BoxDecoration(
+                  color: AppColors.primary,
+                  borderRadius: BorderRadius.circular(AppSpacing.radiusFull),
+                ),
+                child: Text(
+                  '+$extraCount',
+                  style: AppTypography.caption.copyWith(
+                    color: AppColors.textOnAccent,
+                    fontWeight: FontWeight.w700,
                   ),
-                ],
-              ),
-              child: Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  MealBlockCard(
-                    id: 'ghost_${anchor.id}',
-                    name: anchor.name,
-                    nutrition: anchor.nutrition,
-                    settings: settings,
-                    memo: anchor.memo,
-                    backgroundColor: AppColors.surfaceSubtle,
-                  ),
-                  if (extraCount > 0)
-                    Positioned(
-                      right: 12,
-                      top: -8,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AppColors.primary,
-                          borderRadius:
-                              BorderRadius.circular(AppSpacing.radiusFull),
-                        ),
-                        child: Text(
-                          '+$extraCount',
-                          style: AppTypography.caption.copyWith(
-                            color: AppColors.textOnAccent,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
+                ),
               ),
             ),
-          ),
-        ),
+        ],
       ),
     );
   }

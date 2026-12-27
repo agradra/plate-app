@@ -24,7 +24,7 @@ void main() {
     await tester.tap(find.byKey(const Key('gooey_action_meal')));
     await tester.pumpAndSettle();
 
-    expect(find.text('식단 직접 입력'), findsOneWidget);
+    expect(find.text('직접 입력'), findsOneWidget);
 
     // 탄수화물 50, 단백질 30, 지방 10 입력 -> 50*4 + 30*4 + 10*9 = 410 kcal 자동 계산
     await tester.enterText(
@@ -59,14 +59,14 @@ void main() {
     expect(find.text('닭가슴살 도시락'), findsOneWidget);
     expect(
       find.descendant(
-        of: find.byType(MealMacroRing),
+        of: find.byType(MealBlockCard),
         matching: find.text('410'),
       ),
       findsOneWidget,
     );
     expect(
       find.descendant(
-        of: find.byType(MealMacroRing),
+        of: find.byType(MealBlockCard),
         matching: find.text('kcal'),
       ),
       findsOneWidget,
@@ -102,5 +102,41 @@ void main() {
     expect(find.byKey(const Key('meal_nutrient_sodium')), findsNothing);
     expect(find.byKey(const Key('meal_nutrient_sugar')), findsNothing);
     expect(find.byKey(const Key('meal_nutrient_cholesterol')), findsNothing);
+  });
+
+  testWidgets('키보드가 올라온 상태에서 트랜스지방 입력창에 포커스해도 저장 버튼 위에 표시된다', (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          resizeToAvoidBottomInset: false,
+          body: DirectMealEntryPopup(
+            settings: DietSettings(
+              enabledNutrients: NutrientType.values.toSet(),
+            ),
+            submitLabel: '수정 완료',
+            onSubmit: (_) async {},
+            onClose: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final transFatFinder = find.byKey(const Key('meal_nutrient_transFat'));
+    await tester.ensureVisible(transFatFinder);
+    await tester.pumpAndSettle();
+
+    // 트랜스지방 입력창 탭 + 키보드 올라옴(viewInsets.bottom = 300)
+    await tester.tap(transFatFinder);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pumpAndSettle();
+
+    final fieldRect = tester.getRect(transFatFinder);
+    final submitBtnRect = tester.getRect(find.byKey(const Key('meal_submit_btn')));
+    expect(fieldRect.bottom, lessThanOrEqualTo(submitBtnRect.top));
   });
 }

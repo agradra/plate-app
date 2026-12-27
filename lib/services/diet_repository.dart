@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:flutter/services.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -28,13 +26,19 @@ class DietRepository {
     if (dbService == null) return;
 
     try {
-      await dbService.ensureDailySnapshot(entry.date, currentSettings);
       final db = await dbService.database;
-      await db.insert(
-        'meal_entries',
-        entry.toMap(),
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      await db.transaction((txn) async {
+        await dbService.ensureDailySnapshot(
+          entry.date,
+          currentSettings,
+          executor: txn,
+        );
+        await txn.insert(
+          'meal_entries',
+          entry.toMap(),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      });
     } on MissingPluginException {
       // 단위/위젯 테스트 환경에서 sqflite 플랫폼 채널이 없는 경우 무시
     }
@@ -55,33 +59,22 @@ class DietRepository {
         final ensuredDates = <String>{};
         for (final entry in entries) {
           if (ensuredDates.add(entry.date)) {
-            final existing = await txn.query(
-              'daily_records',
-              columns: ['date'],
-              where: 'date = ?',
-              whereArgs: [entry.date],
-              limit: 1,
+            await dbService.ensureDailySnapshot(
+              entry.date,
+              currentSettings,
+              executor: txn,
             );
-            if (existing.isEmpty) {
-              final now = DateTime.now().millisecondsSinceEpoch;
-              await txn.insert(
-                'daily_records',
-                {
-                  'date': entry.date,
-                  'settings_json': jsonEncode(currentSettings.toJson()),
-                  'created_at': now,
-                  'updated_at': now,
-                },
-                conflictAlgorithm: ConflictAlgorithm.ignore,
-              );
-            }
           }
-          await txn.insert(
+        }
+        final batch = txn.batch();
+        for (final entry in entries) {
+          batch.insert(
             'meal_entries',
             entry.toMap(),
             conflictAlgorithm: ConflictAlgorithm.replace,
           );
         }
+        await batch.commit(noResult: true);
       });
     } on MissingPluginException {
       // 단위/위젯 테스트 환경에서 sqflite 플랫폼 채널이 없는 경우 무시
@@ -118,22 +111,35 @@ class DietRepository {
     }
 
     try {
-      final persistedSnapshot = await dbService.getDailySnapshot(date);
-      final snapshot = persistedSnapshot ?? fallbackSettings;
       final db = await dbService.database;
-      final rows = await db.query(
-        'meal_entries',
-        where: 'date = ?',
-        whereArgs: [date],
-        orderBy: 'logged_at DESC',
-      );
-      return DailyRecord(
-        date: date,
-        settingsSnapshot: snapshot,
-        entries: rows.map(MealEntry.fromMap).toList(),
-        fromDatabase: true,
-        hasPersistedSnapshot: persistedSnapshot != null,
-      );
+      return await db.transaction((txn) async {
+        final snapshotRows = await txn.query(
+          'daily_records',
+          columns: ['settings_json'],
+          where: 'date = ?',
+          whereArgs: [date],
+          limit: 1,
+        );
+        final persistedSnapshot = snapshotRows.isEmpty
+            ? null
+            : DietSettings.tryParseJson(
+                snapshotRows.first['settings_json'] as String?,
+              );
+        final snapshot = persistedSnapshot ?? fallbackSettings;
+        final rows = await txn.query(
+          'meal_entries',
+          where: 'date = ?',
+          whereArgs: [date],
+          orderBy: 'logged_at DESC',
+        );
+        return DailyRecord(
+          date: date,
+          settingsSnapshot: snapshot,
+          entries: rows.map(MealEntry.fromMap).toList(),
+          fromDatabase: true,
+          hasPersistedSnapshot: persistedSnapshot != null,
+        );
+      });
     } on MissingPluginException {
       return DailyRecord(
         date: date,
@@ -167,52 +173,51 @@ class DietRepository {
       }
       final whereClause = clauses.isEmpty ? null : clauses.join(' AND ');
 
-      final snapshotRows = await db.query(
-        'daily_records',
-        columns: ['date', 'settings_json'],
-        where: whereClause,
-        whereArgs: whereArgs.isEmpty ? null : whereArgs,
-      );
-
       final snapshotsByDate = <String, DietSettings>{};
-      for (final row in snapshotRows) {
-        final date = row['date'] as String?;
-        final rawJson = row['settings_json'] as String?;
-        if (date == null || rawJson == null) continue;
-        try {
-          final decoded = jsonDecode(rawJson);
-          if (decoded is Map<String, dynamic>) {
-            snapshotsByDate[date] = DietSettings.fromJson(decoded);
-          }
-        } catch (_) {
-          // 손상된 스냅샷은 fallbackSettings 사용
-        }
-      }
-
-      final mealSqlWhere = whereClause == null ? '' : 'WHERE $whereClause';
-      final mealRows = await db.rawQuery(
-        '''
-        SELECT date, SUM(calories) AS total_calories, COUNT(*) AS meal_count
-        FROM meal_entries
-        $mealSqlWhere
-        GROUP BY date
-        ''',
-        whereArgs,
-      );
-
       final result = <String, DailyCalorieSummary>{};
-      for (final row in mealRows) {
-        final date = row['date'] as String?;
-        if (date == null) continue;
-        final totalCal = (row['total_calories'] as num?)?.toDouble() ?? 0.0;
-        final count = (row['meal_count'] as num?)?.toInt() ?? 0;
-        result[date] = DailyCalorieSummary(
-          date: date,
-          totalCalories: totalCal,
-          mealCount: count,
-          settingsSnapshot: snapshotsByDate[date] ?? fallbackSettings,
+
+      await db.transaction((txn) async {
+        final snapshotRows = await txn.query(
+          'daily_records',
+          columns: ['date', 'settings_json'],
+          where: whereClause,
+          whereArgs: whereArgs.isEmpty ? null : whereArgs,
         );
-      }
+
+        for (final row in snapshotRows) {
+          final date = row['date'] as String?;
+          final rawJson = row['settings_json'] as String?;
+          if (date == null) continue;
+          final parsed = DietSettings.tryParseJson(rawJson);
+          if (parsed != null) {
+            snapshotsByDate[date] = parsed;
+          }
+        }
+
+        final mealSqlWhere = whereClause == null ? '' : 'WHERE $whereClause';
+        final mealRows = await txn.rawQuery(
+          '''
+          SELECT date, SUM(calories) AS total_calories, COUNT(*) AS meal_count
+          FROM meal_entries
+          $mealSqlWhere
+          GROUP BY date
+          ''',
+          whereArgs,
+        );
+
+        for (final row in mealRows) {
+          final date = row['date'] as String?;
+          if (date == null) continue;
+          final totalCal = (row['total_calories'] as num?)?.toDouble() ?? 0.0;
+          final count = (row['meal_count'] as num?)?.toInt() ?? 0;
+          result[date] = DailyCalorieSummary(
+            date: date,
+            totalCalories: totalCal,
+            mealCount: count,
+            settingsSnapshot: snapshotsByDate[date] ?? fallbackSettings,
+          );
+        }
+      });
 
       for (final entry in snapshotsByDate.entries) {
         result.putIfAbsent(

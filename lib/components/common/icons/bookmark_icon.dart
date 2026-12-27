@@ -95,7 +95,7 @@ class _BookmarkIconState extends State<BookmarkIcon>
       ),
     ]).animate(_controller);
 
-    widget.controller?.attach(_start, _stop);
+    widget.controller?.attach(_start);
   }
 
   @override
@@ -103,7 +103,7 @@ class _BookmarkIconState extends State<BookmarkIcon>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller?.detach(_start);
-      widget.controller?.attach(_start, _stop);
+      widget.controller?.attach(_start);
     }
   }
 
@@ -111,10 +111,6 @@ class _BookmarkIconState extends State<BookmarkIcon>
     if (!widget.isAnimated) return;
     if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) return;
     _controller.forward(from: 0);
-  }
-
-  void _stop() {
-    _controller.reset();
   }
 
   @override

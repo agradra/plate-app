@@ -37,6 +37,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   late final GeminiSettingsController _geminiSettingsController;
   late final PlatePopupController _popupController;
   late final PlateSidePopupController _sidePopupController;
+  late final Listenable _popupStateListenable;
 
   @override
   void initState() {
@@ -61,6 +62,10 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     _geminiSettingsController = GeminiSettingsController();
     _popupController = PlatePopupController();
     _sidePopupController = PlateSidePopupController();
+    _popupStateListenable = Listenable.merge([
+      _sidePopupController,
+      _popupController,
+    ]);
   }
 
   void _syncWorkoutTabAwake() {
@@ -77,6 +82,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   }
 
   void _handleSettingsChanged() {
+    if (_dietSettingsController.isBulkReplacing) return;
     _dietLogController.syncLiveSettings(
       _dietSettingsController.settings,
     );
@@ -113,10 +119,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       child: PlatePopupScope(
         notifier: _popupController,
         child: ListenableBuilder(
-          listenable: Listenable.merge([
-            _sidePopupController,
-            _popupController,
-          ]),
+          listenable: _popupStateListenable,
           builder: (context, child) {
             final hasAnyPopup =
                 _sidePopupController.isOpen || _popupController.isOpen;
@@ -161,7 +164,6 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                         KeepAliveTab(
                           child: SettingsTab(
                             controller: _dietSettingsController,
-                            screenAwakeController: _screenAwakeController,
                             geminiSettingsController: _geminiSettingsController,
                             onDataRestored: _handleDataRestored,
                           ),

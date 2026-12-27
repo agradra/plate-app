@@ -6,27 +6,6 @@ import '../../theme/app_typography.dart';
 import 'plate_ui_primitives.dart';
 
 /// 공용 단일 텍스트 입력 다이얼로그 (제목 + 닫기 + 입력필드 + 체크 확인 버튼)
-Future<String?> showPlateInputDialog(
-  BuildContext context, {
-  required String title,
-  String? hintText,
-  String initialValue = '',
-  int? maxLength,
-  String emptyErrorText = '내용을 입력해 주세요.',
-}) {
-  return showDialog<String>(
-    context: context,
-    barrierColor: AppColors.scrim.withValues(alpha: 0.65),
-    builder: (_) => PlateInputDialog(
-      title: title,
-      hintText: hintText,
-      initialValue: initialValue,
-      maxLength: maxLength,
-      emptyErrorText: emptyErrorText,
-    ),
-  );
-}
-
 class PlateInputDialog extends StatefulWidget {
   const PlateInputDialog({
     super.key,
@@ -35,6 +14,7 @@ class PlateInputDialog extends StatefulWidget {
     this.initialValue = '',
     this.maxLength,
     this.emptyErrorText = '내용을 입력해 주세요.',
+    this.bottomContent,
   });
 
   final String title;
@@ -42,6 +22,7 @@ class PlateInputDialog extends StatefulWidget {
   final String initialValue;
   final int? maxLength;
   final String emptyErrorText;
+  final Widget? bottomContent;
 
   @override
   State<PlateInputDialog> createState() => _PlateInputDialogState();
@@ -172,6 +153,10 @@ class _PlateInputDialogState extends State<PlateInputDialog> {
                 ),
               ],
             ),
+            if (widget.bottomContent != null) ...[
+              const SizedBox(height: AppSpacing.md),
+              widget.bottomContent!,
+            ],
           ],
         ),
       ),

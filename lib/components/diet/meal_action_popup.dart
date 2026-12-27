@@ -68,13 +68,19 @@ class _MealActionPopupState extends State<MealActionPopup> {
         widget.settings.nutrientDisplayMode == NutrientDisplayMode.simple;
     final memoText = entry.memo?.trim() ?? '';
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(
-        AppSpacing.md,
-        AppSpacing.xs,
-        AppSpacing.md,
-        AppSpacing.md,
+    return ScrollConfiguration(
+      behavior: ScrollConfiguration.of(context).copyWith(
+        overscroll: false,
+        physics: const ClampingScrollPhysics(),
       ),
+      child: SingleChildScrollView(
+        physics: const ClampingScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(
+          AppSpacing.md,
+          AppSpacing.xs,
+          AppSpacing.md,
+          AppSpacing.md,
+        ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -271,6 +277,7 @@ class _MealActionPopupState extends State<MealActionPopup> {
             ),
           ),
         ],
+      ),
       ),
     );
   }

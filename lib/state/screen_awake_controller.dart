@@ -1,4 +1,8 @@
-import 'package:material_ui/material_ui.dart';
+import 'dart:async';
+
+import 'package:flutter/widgets.dart';
+
+import '../services/app_logger.dart';
 import '../services/app_services.dart';
 import '../services/preferences_service.dart';
 import '../services/wakelock_service.dart';
@@ -19,8 +23,12 @@ class ScreenAwakeController extends ChangeNotifier
                 : null),
         _isWorkoutTabActive = initialWorkoutTabActive {
     _isEnabled = _preferences?.getBool(PreferenceKeys.keepScreenOn) ?? false;
+    final currentLifecycle = WidgetsBinding.instance.lifecycleState;
+    if (currentLifecycle != null) {
+      _isForeground = currentLifecycle == AppLifecycleState.resumed;
+    }
     WidgetsBinding.instance.addObserver(this);
-    _syncWakelock();
+    unawaited(_syncWakelockSafe());
   }
 
   final WakelockService _wakelockService;
@@ -29,6 +37,7 @@ class ScreenAwakeController extends ChangeNotifier
   bool _isWorkoutTabActive;
   bool _isForeground = true;
   bool _lastAppliedWakelock = false;
+  bool _isSyncing = false;
 
   bool get isEnabled => _isEnabled;
   bool get isWorkoutTabActive => _isWorkoutTabActive;
@@ -45,7 +54,7 @@ class ScreenAwakeController extends ChangeNotifier
 
     await _preferences?.setBool(PreferenceKeys.keepScreenOn, enabled);
     if (isDisposed) return;
-    await _syncWakelock();
+    await _syncWakelockSafe();
   }
 
   Future<void> setWorkoutTabActive(bool active) async {
@@ -53,24 +62,36 @@ class ScreenAwakeController extends ChangeNotifier
 
     _isWorkoutTabActive = active;
     safeNotify();
-    await _syncWakelock();
+    await _syncWakelockSafe();
+  }
+
+  Future<void> _syncWakelockSafe() async {
+    try {
+      await _syncWakelock();
+    } catch (e) {
+      AppLogger.warning('화면 켜짐 유지 상태 반영 실패: $e');
+    }
   }
 
   Future<void> _syncWakelock() async {
-    if (isDisposed) return;
-    final shouldEnable = isWakelockActive;
-    if (shouldEnable == _lastAppliedWakelock) return;
-    _lastAppliedWakelock = shouldEnable;
+    if (isDisposed || _isSyncing) return;
+    _isSyncing = true;
     try {
-      await _wakelockService.setEnabled(shouldEnable);
-    } catch (_) {
-      if (!isDisposed && _lastAppliedWakelock == shouldEnable) {
-        _lastAppliedWakelock = !shouldEnable;
+      while (!isDisposed) {
+        final shouldEnable = isWakelockActive;
+        if (shouldEnable == _lastAppliedWakelock) break;
+        _lastAppliedWakelock = shouldEnable;
+        try {
+          await _wakelockService.setEnabled(shouldEnable);
+        } catch (_) {
+          if (!isDisposed && _lastAppliedWakelock == shouldEnable) {
+            _lastAppliedWakelock = !shouldEnable;
+          }
+          rethrow;
+        }
       }
-      rethrow;
-    }
-    if (!isDisposed && isWakelockActive != _lastAppliedWakelock) {
-      await _syncWakelock();
+    } finally {
+      _isSyncing = false;
     }
   }
 
@@ -82,14 +103,18 @@ class ScreenAwakeController extends ChangeNotifier
       _isForeground = nextForeground;
       safeNotify();
     }
-    _syncWakelock();
+    unawaited(_syncWakelockSafe());
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _lastAppliedWakelock = false;
-    _wakelockService.setEnabled(false);
+    unawaited(
+      _wakelockService.setEnabled(false).catchError((Object e) {
+        AppLogger.warning('화면 켜짐 유지 해제 실패: $e');
+      }),
+    );
     super.dispose();
   }
 }

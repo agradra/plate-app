@@ -95,7 +95,7 @@ class _SparklesIconState extends State<SparklesIcon>
       TweenSequenceItem(tween: Tween(begin: 0.0, end: 1.0), weight: 1),
     ]).animate(_starController);
 
-    widget.controller?.attach(_start, _stop);
+    widget.controller?.attach(_start);
     _repaintListenable = Listenable.merge([_sparkleController, _starController]);
   }
 
@@ -106,7 +106,7 @@ class _SparklesIconState extends State<SparklesIcon>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller?.detach(_start);
-      widget.controller?.attach(_start, _stop);
+      widget.controller?.attach(_start);
     }
   }
 
@@ -124,12 +124,6 @@ class _SparklesIconState extends State<SparklesIcon>
         _starController.forward(from: 0);
       },
     );
-  }
-
-  void _stop() {
-    _starDelayTimer?.cancel();
-    _sparkleController.reset();
-    _starController.reset();
   }
 
   @override

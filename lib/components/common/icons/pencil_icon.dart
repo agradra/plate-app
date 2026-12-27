@@ -66,7 +66,7 @@ class _PencilIconState extends State<PencilIcon>
       ),
     ]).animate(_controller);
 
-    widget.controller?.attach(_start, _stop);
+    widget.controller?.attach(_start);
   }
 
   @override
@@ -74,7 +74,7 @@ class _PencilIconState extends State<PencilIcon>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller?.detach(_start);
-      widget.controller?.attach(_start, _stop);
+      widget.controller?.attach(_start);
     }
   }
 
@@ -82,10 +82,6 @@ class _PencilIconState extends State<PencilIcon>
     if (!widget.isAnimated) return;
     if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) return;
     _controller.forward(from: 0);
-  }
-
-  void _stop() {
-    _controller.reset();
   }
 
   @override

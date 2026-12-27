@@ -84,7 +84,7 @@ class _BoltIconState extends State<BoltIcon> with TickerProviderStateMixin {
       ),
     ]).animate(_controller);
 
-    widget.controller?.attach(_start, _stop);
+    widget.controller?.attach(_start);
     _repaintListenable = Listenable.merge([_controller, _activeController]);
   }
 
@@ -95,7 +95,7 @@ class _BoltIconState extends State<BoltIcon> with TickerProviderStateMixin {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller?.detach(_start);
-      widget.controller?.attach(_start, _stop);
+      widget.controller?.attach(_start);
     }
     if (oldWidget.isActive != widget.isActive) {
       final disableAnimations =
@@ -114,10 +114,6 @@ class _BoltIconState extends State<BoltIcon> with TickerProviderStateMixin {
     if (!widget.isAnimated) return;
     if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) return;
     _controller.forward(from: 0);
-  }
-
-  void _stop() {
-    _controller.reset();
   }
 
   @override
@@ -216,15 +212,20 @@ class _BoltIconPainter extends CustomPainter {
 
     // 활성화 시 외곽 너트는 채우고 중앙 구멍은 evenOdd로 비워둠
     if (activeProgress > 0) {
-      final nutMatrix = Matrix4.identity()
-        ..translateByDouble(12.0, 12.0, 0.0, 1.0)
-        ..rotateZ(nutRotationDeg * math.pi / 180.0)
-        ..translateByDouble(-12.0, -12.0, 0.0, 1.0);
-      final rotatedNut = _nutPath.transform(nutMatrix.storage);
+      final Path nutShape;
+      if (nutRotationDeg == 0.0) {
+        nutShape = _nutPath;
+      } else {
+        final nutMatrix = Matrix4.identity()
+          ..translateByDouble(12.0, 12.0, 0.0, 1.0)
+          ..rotateZ(nutRotationDeg * math.pi / 180.0)
+          ..translateByDouble(-12.0, -12.0, 0.0, 1.0);
+        nutShape = _nutPath.transform(nutMatrix.storage);
+      }
 
       final compound = Path()
         ..fillType = PathFillType.evenOdd
-        ..addPath(rotatedNut, Offset.zero)
+        ..addPath(nutShape, Offset.zero)
         ..addOval(
           Rect.fromCircle(
             center: const Offset(12, 12),

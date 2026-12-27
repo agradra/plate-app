@@ -1,0 +1,100 @@
+name: Release Build & Publish
+
+on:
+  push:
+    tags:
+      - '*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate tag format (vX.Y.Z)
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Invalid tag format '$TAG'. Only strict vX.Y.Z tags are allowed (e.g. v1.0.0)."
+            exit 1
+          fi
+          echo "VERSION_NAME=${TAG#v}" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+          echo "Validated release tag: $TAG (version=${TAG#v}, build=${GITHUB_RUN_NUMBER})"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Test
+        run: flutter test
+
+      - name: Configure Android release signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_KEYSTORE_PASSWORD" && -n "$ANDROID_KEY_ALIAS" && -n "$ANDROID_KEY_PASSWORD" ]]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
+            cat <<EOF > android/key.properties
+          storeFile=upload-keystore.jks
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          keyPassword=$ANDROID_KEY_PASSWORD
+          EOF
+            echo "Configured persistent Android release keystore signing."
+          else
+            echo "::warning::Android signing secrets are not fully configured. Falling back to debug signing."
+          fi
+
+      - name: Build Android APK (release)
+        run: |
+          flutter build apk --release \
+            --build-name="${{ env.VERSION_NAME }}" \
+            --build-number="${{ env.BUILD_NUMBER }}"
+          cp build/app/outputs/flutter-apk/app-release.apk \
+            "build/app/outputs/flutter-apk/plate-${{ github.ref_name }}.apk"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: build/app/outputs/flutter-apk/plate-${{ github.ref_name }}.apk
+
+      - name: Sync pubspec.yaml version to main
+        shell: bash
+        run: |
+          git fetch origin main --depth=1
+          git checkout -B main origin/main
+          sed -i -E "s/^version:[[:space:]]*.*/version: ${VERSION_NAME}+${BUILD_NUMBER}/" pubspec.yaml
+          if git diff --quiet pubspec.yaml; then
+            echo "pubspec.yaml is already at ${VERSION_NAME}+${BUILD_NUMBER}."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pubspec.yaml
+          git commit -m "chore(release): sync pubspec.yaml to ${GITHUB_REF_NAME} [skip ci]"
+          git push origin main

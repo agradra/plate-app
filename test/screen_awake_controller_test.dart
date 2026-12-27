@@ -50,8 +50,9 @@ void main() {
     expect(controller.isWakelockActive, isFalse);
     expect(fakeWakelock.calls.last, isFalse);
 
-    // 포그라운드(resumed)로 복귀하면 운동 탭이므로 다시 활성화
+    // 포그라운드(resumed)로 복귀하면 운동 탭이므로 다시 활성화 (직렬화 루프 microtask 완료 대기)
     controller.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
     expect(controller.isWakelockActive, isTrue);
     expect(fakeWakelock.calls.last, isTrue);
 

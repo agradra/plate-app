@@ -14,10 +14,12 @@ class NutrientToggleCard extends StatelessWidget {
     super.key,
     required this.mode,
     required this.onChangedMode,
+    this.embeddedInPopup = false,
   });
 
   final NutrientDisplayMode mode;
   final ValueChanged<NutrientDisplayMode> onChangedMode;
+  final bool embeddedInPopup;
 
   @override
   Widget build(BuildContext context) {
@@ -25,13 +27,23 @@ class NutrientToggleCard extends StatelessWidget {
         ? '칼로리와 탄수화물·단백질·지방만 측정하고 표시합니다'
         : '당류·포화/트랜스지방·나트륨·콜레스테롤까지 모두 측정하고 표시합니다';
 
-    return PlateSectionCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (!embeddedInPopup) ...[
           const Text('표시 영양소', style: AppTypography.titleMedium),
           const SizedBox(height: AppSpacing.xs),
-          Text(description, style: AppTypography.caption),
+        ],
+        AnimatedSwitcher(
+          duration: AppMotion.normal,
+          switchInCurve: AppMotion.standardCurve,
+          switchOutCurve: AppMotion.standardCurve,
+          child: Align(
+            key: ValueKey(mode),
+            alignment: Alignment.centerLeft,
+            child: Text(description, style: AppTypography.caption),
+          ),
+        ),
           const SizedBox(height: AppSpacing.md),
           Row(
             children: [
@@ -65,8 +77,9 @@ class NutrientToggleCard extends StatelessWidget {
             ],
           ),
         ],
-      ),
     );
+    if (embeddedInPopup) return content;
+    return PlateSectionCard(child: content);
   }
 }
 
@@ -92,7 +105,7 @@ class _ModeOptionButton extends StatelessWidget {
       onTap: onTap,
       behavior: HitTestBehavior.opaque,
       child: AnimatedContainer(
-        duration: AppMotion.fast,
+        duration: AppMotion.normal,
         curve: AppMotion.standardCurve,
         padding: const EdgeInsets.symmetric(
           horizontal: AppSpacing.md2,
@@ -105,21 +118,25 @@ class _ModeOptionButton extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              title,
+            AnimatedDefaultTextStyle(
+              duration: AppMotion.normal,
+              curve: AppMotion.standardCurve,
               style: AppTypography.label.copyWith(
                 color:
                     isSelected ? AppColors.textOnAccent : AppColors.textPrimary,
               ),
+              child: Text(title),
             ),
             const SizedBox(height: 2),
-            Text(
-              subtitle,
+            AnimatedDefaultTextStyle(
+              duration: AppMotion.normal,
+              curve: AppMotion.standardCurve,
               style: AppTypography.caption.copyWith(
                 color: isSelected
                     ? AppColors.textOnAccent.withValues(alpha: 0.72)
                     : AppColors.textSecondary,
               ),
+              child: Text(subtitle),
             ),
           ],
         ),

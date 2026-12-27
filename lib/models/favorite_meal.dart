@@ -48,6 +48,8 @@ class FavoriteMeal {
     );
   }
 
+  static const int maxCount = 100;
+
   final String id;
   final String name;
   final double calories;
@@ -121,15 +123,7 @@ class FavoriteMeal {
     return {
       'id': id,
       'name': name,
-      'calories': calories,
-      'carbs': carbs,
-      'sugar': sugar,
-      'protein': protein,
-      'fat': fat,
-      'saturated_fat': saturatedFat,
-      'trans_fat': transFat,
-      'sodium': sodium,
-      'cholesterol': cholesterol,
+      ...nutrition.toDbMap(),
       'memo': memo,
       'folder_id': folderId,
       'sort_order': sortOrder,
@@ -138,24 +132,15 @@ class FavoriteMeal {
   }
 
   factory FavoriteMeal.fromMap(Map<String, dynamic> map) {
-    return FavoriteMeal(
+    final nutrition = MealNutrition.fromDbMap(map);
+    return FavoriteMeal.fromNutrition(
       id: map['id'] as String,
       name: map['name'] as String,
-      calories: (map['calories'] as num).toDouble(),
-      carbs: (map['carbs'] as num?)?.toDouble() ?? 0,
-      sugar: (map['sugar'] as num?)?.toDouble() ?? 0,
-      protein: (map['protein'] as num?)?.toDouble() ?? 0,
-      fat: (map['fat'] as num?)?.toDouble() ?? 0,
-      saturatedFat: (map['saturated_fat'] as num?)?.toDouble() ?? 0,
-      transFat: (map['trans_fat'] as num?)?.toDouble() ?? 0,
-      sodium: (map['sodium'] as num?)?.toDouble() ?? 0,
-      cholesterol: (map['cholesterol'] as num?)?.toDouble() ?? 0,
+      nutrition: nutrition,
       memo: map['memo'] as String?,
       folderId: map['folder_id'] as String?,
       sortOrder: (map['sort_order'] as num?)?.toInt() ?? 0,
-      createdAt: DateTime.fromMillisecondsSinceEpoch(
-        (map['created_at'] as num).toInt(),
-      ),
+      createdAt: (map['created_at'] as num).toInt(),
     );
   }
 }

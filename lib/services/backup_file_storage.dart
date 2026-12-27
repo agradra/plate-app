@@ -58,6 +58,7 @@ class FilePickerBackupStorage extends BackupFileStorage {
 
     final file = files.first;
     final bytes = await file.readAsBytes();
-    return utf8.decode(bytes);
+    final decoded = utf8.decode(bytes);
+    return decoded.startsWith('\uFEFF') ? decoded.substring(1) : decoded;
   }
 }

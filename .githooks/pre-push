@@ -1,0 +1,28 @@
+#!/bin/sh
+
+# vX.Y.Z 형식(예: v1.0.0)이 아닌 태그 푸시를 로컬에서 차단합니다.
+ZERO_SHA="0000000000000000000000000000000000000000"
+SEMVER_REGEX='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case "$remote_ref" in
+    refs/tags/*)
+      # 태그 삭제는 허용
+      if [ "$local_sha" = "$ZERO_SHA" ]; then
+        continue
+      fi
+
+      tag_name="${remote_ref#refs/tags/}"
+      if ! printf '%s\n' "$tag_name" | grep -Eq "$SEMVER_REGEX"; then
+        echo "" >&2
+        echo "[태그 푸시 차단] 잘못된 태그 형식입니다: '$tag_name'" >&2
+        echo "허용 형식: vX.Y.Z (예: v1.0.0, v1.2.3)" >&2
+        echo "로컬 태그 삭제: git tag -d $tag_name" >&2
+        echo "" >&2
+        exit 1
+      fi
+      ;;
+  esac
+done
+
+exit 0

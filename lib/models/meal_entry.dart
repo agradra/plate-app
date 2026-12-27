@@ -79,38 +79,21 @@ class MealEntry {
       'id': id,
       'date': date,
       'name': name,
-      'calories': calories,
-      'carbs': carbs,
-      'sugar': sugar,
-      'protein': protein,
-      'fat': fat,
-      'saturated_fat': saturatedFat,
-      'trans_fat': transFat,
-      'sodium': sodium,
-      'cholesterol': cholesterol,
+      ...nutrition.toDbMap(),
       'memo': memo,
       'logged_at': loggedAt.millisecondsSinceEpoch,
     };
   }
 
   factory MealEntry.fromMap(Map<String, dynamic> map) {
-    return MealEntry(
+    final nutrition = MealNutrition.fromDbMap(map);
+    return MealEntry.fromNutrition(
       id: map['id'] as String,
       date: map['date'] as String,
       name: map['name'] as String,
-      calories: (map['calories'] as num).toDouble(),
-      carbs: (map['carbs'] as num?)?.toDouble() ?? 0,
-      sugar: (map['sugar'] as num?)?.toDouble() ?? 0,
-      protein: (map['protein'] as num?)?.toDouble() ?? 0,
-      fat: (map['fat'] as num?)?.toDouble() ?? 0,
-      saturatedFat: (map['saturated_fat'] as num?)?.toDouble() ?? 0,
-      transFat: (map['trans_fat'] as num?)?.toDouble() ?? 0,
-      sodium: (map['sodium'] as num?)?.toDouble() ?? 0,
-      cholesterol: (map['cholesterol'] as num?)?.toDouble() ?? 0,
+      nutrition: nutrition,
       memo: map['memo'] as String?,
-      loggedAt: DateTime.fromMillisecondsSinceEpoch(
-        (map['logged_at'] as num).toInt(),
-      ),
+      createdAt: (map['logged_at'] as num).toInt(),
     );
   }
 }

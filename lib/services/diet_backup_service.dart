@@ -7,7 +7,6 @@ import '../models/favorite_folder.dart';
 import '../models/favorite_meal.dart';
 import '../models/meal_entry.dart';
 import '../models/meal_nutrition.dart';
-import '../state/favorite_meal_controller.dart';
 import 'app_logger.dart';
 import 'app_services.dart';
 import 'database_service.dart';
@@ -34,7 +33,7 @@ class DietBackupImportResult {
 class DietBackupService {
   const DietBackupService();
 
-  static const int schemaVersion = 2;
+  static const int schemaVersion = 3;
 
   Future<String> exportJson({
     required DietSettings currentSettings,
@@ -51,24 +50,37 @@ class DietBackupService {
     var favoriteFolders = <Map<String, dynamic>>[];
     var favoriteMeals = <Map<String, dynamic>>[];
 
+    final fallbackSettingsJson = jsonEncode(currentSettings.toJson());
+
     if (dbService != null) {
       try {
         final db = await dbService.database;
-        dailyRecords = await db.query('daily_records', orderBy: 'date ASC');
-        mealEntries =
-            await db.query('meal_entries', orderBy: 'logged_at ASC');
-        favoriteFolders = await db.query(
-          'favorite_folders',
-          orderBy: 'sort_order ASC, created_at DESC',
-        );
-        favoriteMeals = await db.query(
-          'favorite_meals',
-          orderBy: 'sort_order ASC, created_at DESC',
-        );
+        await db.transaction((txn) async {
+          final rawRecords =
+              await txn.query('daily_records', orderBy: 'date ASC');
+          dailyRecords = [
+            for (final row in rawRecords)
+              {
+                ...row,
+                'settings_json': _sanitizeSettingsJson(
+                  (row['settings_json'] as String?) ?? '',
+                  fallbackSettingsJson,
+                ),
+              },
+          ];
+          mealEntries =
+              await txn.query('meal_entries', orderBy: 'logged_at ASC');
+          favoriteFolders = await txn.query(
+            'favorite_folders',
+            orderBy: 'sort_order ASC, created_at DESC',
+          );
+          favoriteMeals = await txn.query(
+            'favorite_meals',
+            orderBy: 'sort_order ASC, created_at DESC',
+          );
+        });
       } on MissingPluginException {
         // 단위/위젯 테스트 환경에서 sqflite 플랫폼 채널이 없는 경우 빈 목록으로 내보냄
-      } catch (e) {
-        AppLogger.warning('백업 DB 조회 실패(설정만 내보냄): $e');
       }
     }
 
@@ -89,13 +101,9 @@ class DietBackupService {
     String rawSettingsJson,
     String fallbackSettingsJson,
   ) {
-    try {
-      final decoded = jsonDecode(rawSettingsJson);
-      if (decoded is Map<String, dynamic>) {
-        return jsonEncode(DietSettings.fromJson(decoded).toJson());
-      }
-    } catch (_) {
-      // 손상된 스냅샷은 현재 복원 설정으로 대체
+    final parsed = DietSettings.tryParseJson(rawSettingsJson);
+    if (parsed != null) {
+      return jsonEncode(parsed.toJson());
     }
     return fallbackSettingsJson;
   }
@@ -112,6 +120,14 @@ class DietBackupService {
         return const DietBackupImportResult(
           success: false,
           errorMessage: '올바른 JSON 백업 형식이 아닙니다.',
+        );
+      }
+
+      final rawVersion = decoded['schemaVersion'];
+      if (rawVersion is! int || rawVersion != schemaVersion) {
+        return const DietBackupImportResult(
+          success: false,
+          errorMessage: '지원하지 않는 백업 파일 버전입니다. 최신 형식으로 다시 백업해 주세요.',
         );
       }
 
@@ -135,6 +151,140 @@ class DietBackupService {
       var folderCount = 0;
       var favoriteCount = 0;
 
+      final fallbackSettingsJson = jsonEncode(restoredSettings.toJson());
+      final sanitizedDailyRecords = <Map<String, dynamic>>[];
+      final seenDates = <String>{};
+      for (final item in rawDailyRecords) {
+        if (item is! Map<String, dynamic>) continue;
+        try {
+          final date = item['date'];
+          final settingsJson = item['settings_json'];
+          if (date is! String ||
+              settingsJson is! String ||
+              !MealNutrition.isValidIsoDate(date)) {
+            AppLogger.warning('백업 일별 기록 스킵 (유효하지 않은 날짜/설정): $date');
+            continue;
+          }
+          if (!seenDates.add(date)) continue;
+          final now = DateTime.now().millisecondsSinceEpoch;
+          sanitizedDailyRecords.add({
+            'date': date,
+            'settings_json': _sanitizeSettingsJson(
+              settingsJson,
+              fallbackSettingsJson,
+            ),
+            'created_at': (item['created_at'] as num?)?.toInt() ?? now,
+            'updated_at': (item['updated_at'] as num?)?.toInt() ?? now,
+          });
+        } catch (e) {
+          AppLogger.warning('백업 일별 기록 복원 스킵: $e');
+        }
+      }
+
+      final sanitizedMealEntries = <MealEntry>[];
+      final seenMealIds = <String>{};
+      for (final item in rawMealEntries) {
+        if (item is! Map<String, dynamic>) continue;
+        try {
+          final rawEntry = MealEntry.fromMap(item);
+          final cleanId = rawEntry.id.trim();
+          final cleanName = MealNutrition.sanitizeText(
+            rawEntry.name,
+            maxLength: MealNutrition.maxNameLength,
+          );
+          if (cleanId.isEmpty ||
+              cleanName.isEmpty ||
+              !MealNutrition.isValidIsoDate(rawEntry.date)) {
+            AppLogger.warning(
+              '백업 식단 항목 스킵 (유효하지 않은 필드): id=${rawEntry.id}, date=${rawEntry.date}',
+            );
+            continue;
+          }
+          if (!seenMealIds.add(cleanId)) continue;
+          sanitizedMealEntries.add(
+            MealEntry.fromNutrition(
+              id: cleanId,
+              date: rawEntry.date,
+              name: cleanName,
+              nutrition: rawEntry.nutrition.sanitized(),
+              memo: MealNutrition.sanitizeOptionalMemo(rawEntry.memo),
+              createdAt: rawEntry.createdAt,
+            ),
+          );
+        } catch (e) {
+          AppLogger.warning('백업 식단 항목 복원 스킵: $e');
+        }
+      }
+
+      final sanitizedFolders = <FavoriteFolder>[];
+      final validFolderIds = <String>{};
+      for (final item in rawFavoriteFolders) {
+        if (sanitizedFolders.length >= FavoriteFolder.maxCount) break;
+        if (item is! Map<String, dynamic>) continue;
+        try {
+          final rawFolder = FavoriteFolder.fromMap(item);
+          final cleanId = rawFolder.id.trim();
+          final cleanName = MealNutrition.sanitizeText(
+            rawFolder.name,
+            maxLength: MealNutrition.maxNameLength,
+          );
+          if (cleanId.isEmpty || cleanName.isEmpty) {
+            AppLogger.warning('백업 즐겨찾기 폴더 스킵 (빈 ID/이름)');
+            continue;
+          }
+          if (!validFolderIds.add(cleanId)) continue;
+          sanitizedFolders.add(
+            FavoriteFolder(
+              id: cleanId,
+              name: cleanName,
+              color: rawFolder.color,
+              sortOrder: rawFolder.sortOrder,
+              createdAt: rawFolder.createdAt,
+            ),
+          );
+        } catch (e) {
+          AppLogger.warning('백업 즐겨찾기 폴더 복원 스킵: $e');
+        }
+      }
+
+      final sanitizedFavorites = <FavoriteMeal>[];
+      final seenFavoriteIds = <String>{};
+      for (final item in rawFavoriteMeals) {
+        if (sanitizedFavorites.length >= FavoriteMeal.maxCount) break;
+        if (item is! Map<String, dynamic>) continue;
+        try {
+          final rawFav = FavoriteMeal.fromMap(item);
+          final cleanId = rawFav.id.trim();
+          final cleanName = MealNutrition.sanitizeText(
+            rawFav.name,
+            maxLength: MealNutrition.maxNameLength,
+          );
+          if (cleanId.isEmpty || cleanName.isEmpty) {
+            AppLogger.warning('백업 즐겨찾기 항목 스킵 (빈 ID/이름)');
+            continue;
+          }
+          if (!seenFavoriteIds.add(cleanId)) continue;
+          final trimmedFolderId = rawFav.folderId?.trim();
+          final normalizedFolderId = (trimmedFolderId != null &&
+                  validFolderIds.contains(trimmedFolderId))
+              ? trimmedFolderId
+              : null;
+          sanitizedFavorites.add(
+            FavoriteMeal.fromNutrition(
+              id: cleanId,
+              name: cleanName,
+              nutrition: rawFav.nutrition.sanitized(),
+              memo: MealNutrition.sanitizeOptionalMemo(rawFav.memo),
+              folderId: normalizedFolderId,
+              sortOrder: rawFav.sortOrder,
+              createdAt: rawFav.createdAt.millisecondsSinceEpoch,
+            ),
+          );
+        } catch (e) {
+          AppLogger.warning('백업 즐겨찾기 항목 복원 스킵: $e');
+        }
+      }
+
       final dbService = databaseService ??
           (includeDatabase && AppServices.isInitialized
               ? AppServices.instance.database
@@ -150,177 +300,74 @@ class DietBackupService {
             await txn.delete('favorite_meals');
             await txn.delete('favorite_folders');
 
-            final fallbackSettingsJson = jsonEncode(restoredSettings.toJson());
+            final batch = txn.batch();
             final insertedDates = <String>{};
 
-            for (final item in rawDailyRecords) {
-              if (item is! Map<String, dynamic>) continue;
-              try {
-                final date = item['date'];
-                final settingsJson = item['settings_json'];
-                if (date is! String ||
-                    settingsJson is! String ||
-                    !MealNutrition.isValidIsoDate(date)) {
-                  AppLogger.warning('백업 일별 기록 스킵 (유효하지 않은 날짜/설정): $date');
-                  continue;
-                }
+            for (final record in sanitizedDailyRecords) {
+              batch.insert(
+                'daily_records',
+                record,
+                conflictAlgorithm: ConflictAlgorithm.replace,
+              );
+              if (insertedDates.add(record['date'] as String)) {
+                recordCount++;
+              }
+            }
 
+            for (final entry in sanitizedMealEntries) {
+              if (!insertedDates.contains(entry.date)) {
                 final now = DateTime.now().millisecondsSinceEpoch;
-                await txn.insert(
+                batch.insert(
                   'daily_records',
                   {
-                    'date': date,
-                    'settings_json': _sanitizeSettingsJson(
-                      settingsJson,
-                      fallbackSettingsJson,
-                    ),
-                    'created_at': (item['created_at'] as num?)?.toInt() ?? now,
-                    'updated_at': (item['updated_at'] as num?)?.toInt() ?? now,
+                    'date': entry.date,
+                    'settings_json': fallbackSettingsJson,
+                    'created_at': now,
+                    'updated_at': now,
                   },
-                  conflictAlgorithm: ConflictAlgorithm.replace,
+                  conflictAlgorithm: ConflictAlgorithm.ignore,
                 );
-                insertedDates.add(date);
+                insertedDates.add(entry.date);
                 recordCount++;
-              } catch (e) {
-                AppLogger.warning('백업 일별 기록 복원 스킵: $e');
               }
+              batch.insert(
+                'meal_entries',
+                entry.toMap(),
+                conflictAlgorithm: ConflictAlgorithm.replace,
+              );
+              mealCount++;
             }
 
-            for (final item in rawMealEntries) {
-              if (item is! Map<String, dynamic>) continue;
-              try {
-                final rawEntry = MealEntry.fromMap(item);
-                final cleanId = rawEntry.id.trim();
-                final cleanName = MealNutrition.sanitizeText(
-                  rawEntry.name,
-                  maxLength: MealNutrition.maxNameLength,
-                );
-                if (cleanId.isEmpty ||
-                    cleanName.isEmpty ||
-                    !MealNutrition.isValidIsoDate(rawEntry.date)) {
-                  AppLogger.warning(
-                    '백업 식단 항목 스킵 (유효하지 않은 필드): id=${rawEntry.id}, date=${rawEntry.date}',
-                  );
-                  continue;
-                }
-                final entry = MealEntry.fromNutrition(
-                  id: cleanId,
-                  date: rawEntry.date,
-                  name: cleanName,
-                  nutrition: rawEntry.nutrition.sanitized(),
-                  memo: MealNutrition.sanitizeOptionalMemo(rawEntry.memo),
-                  createdAt: rawEntry.createdAt,
-                );
-
-                if (!insertedDates.contains(entry.date)) {
-                  final now = DateTime.now().millisecondsSinceEpoch;
-                  await txn.insert(
-                    'daily_records',
-                    {
-                      'date': entry.date,
-                      'settings_json': fallbackSettingsJson,
-                      'created_at': now,
-                      'updated_at': now,
-                    },
-                    conflictAlgorithm: ConflictAlgorithm.ignore,
-                  );
-                  insertedDates.add(entry.date);
-                }
-                await txn.insert(
-                  'meal_entries',
-                  entry.toMap(),
-                  conflictAlgorithm: ConflictAlgorithm.replace,
-                );
-                mealCount++;
-              } catch (e) {
-                AppLogger.warning('백업 식단 항목 복원 스킵: $e');
-              }
+            for (final folder in sanitizedFolders) {
+              batch.insert(
+                'favorite_folders',
+                folder.toMap(),
+                conflictAlgorithm: ConflictAlgorithm.replace,
+              );
+              folderCount++;
             }
 
-            final validFolderIds = <String>{};
-            for (final item in rawFavoriteFolders) {
-              if (folderCount >= FavoriteMealController.maxFolders) break;
-              if (item is! Map<String, dynamic>) continue;
-              try {
-                final rawFolder = FavoriteFolder.fromMap(item);
-                final cleanId = rawFolder.id.trim();
-                final cleanName = MealNutrition.sanitizeText(
-                  rawFolder.name,
-                  maxLength: MealNutrition.maxNameLength,
-                );
-                if (cleanId.isEmpty || cleanName.isEmpty) {
-                  AppLogger.warning('백업 즐겨찾기 폴더 스킵 (빈 ID/이름)');
-                  continue;
-                }
-                final folder = FavoriteFolder(
-                  id: cleanId,
-                  name: cleanName,
-                  sortOrder: rawFolder.sortOrder,
-                  createdAt: rawFolder.createdAt,
-                );
-                await txn.insert(
-                  'favorite_folders',
-                  folder.toMap(),
-                  conflictAlgorithm: ConflictAlgorithm.replace,
-                );
-                validFolderIds.add(folder.id);
-                folderCount++;
-              } catch (e) {
-                AppLogger.warning('백업 즐겨찾기 폴더 복원 스킵: $e');
-              }
+            for (final fav in sanitizedFavorites) {
+              batch.insert(
+                'favorite_meals',
+                fav.toMap(),
+                conflictAlgorithm: ConflictAlgorithm.replace,
+              );
+              favoriteCount++;
             }
-
-            for (final item in rawFavoriteMeals) {
-              if (favoriteCount >= FavoriteMealController.maxFavorites) break;
-              if (item is! Map<String, dynamic>) continue;
-              try {
-                final rawFav = FavoriteMeal.fromMap(item);
-                final cleanId = rawFav.id.trim();
-                final cleanName = MealNutrition.sanitizeText(
-                  rawFav.name,
-                  maxLength: MealNutrition.maxNameLength,
-                );
-                if (cleanId.isEmpty || cleanName.isEmpty) {
-                  AppLogger.warning('백업 즐겨찾기 항목 스킵 (빈 ID/이름)');
-                  continue;
-                }
-                // 존재하지 않는 폴더를 가리키는 고아 항목은 루트로 복구
-                final normalizedFolderId =
-                    (rawFav.folderId != null &&
-                            validFolderIds.contains(rawFav.folderId))
-                        ? rawFav.folderId
-                        : null;
-                final fav = FavoriteMeal.fromNutrition(
-                  id: cleanId,
-                  name: cleanName,
-                  nutrition: rawFav.nutrition.sanitized(),
-                  memo: MealNutrition.sanitizeOptionalMemo(rawFav.memo),
-                  folderId: normalizedFolderId,
-                  sortOrder: rawFav.sortOrder,
-                  createdAt: rawFav.createdAt.millisecondsSinceEpoch,
-                );
-                await txn.insert(
-                  'favorite_meals',
-                  fav.toMap(),
-                  conflictAlgorithm: ConflictAlgorithm.replace,
-                );
-                favoriteCount++;
-              } catch (e) {
-                AppLogger.warning('백업 즐겨찾기 항목 복원 스킵: $e');
-              }
-            }
+            await batch.commit(noResult: true);
           });
         } on MissingPluginException {
-          recordCount = rawDailyRecords.length;
-          mealCount = rawMealEntries.length;
-          folderCount = rawFavoriteFolders.length;
-          favoriteCount = rawFavoriteMeals.length;
+          recordCount = sanitizedDailyRecords.length;
+          mealCount = sanitizedMealEntries.length;
+          folderCount = sanitizedFolders.length;
+          favoriteCount = sanitizedFavorites.length;
         }
       } else {
-        recordCount = rawDailyRecords.length;
-        mealCount = rawMealEntries.length;
-        folderCount = rawFavoriteFolders.length;
-        favoriteCount = rawFavoriteMeals.length;
+        recordCount = sanitizedDailyRecords.length;
+        mealCount = sanitizedMealEntries.length;
+        folderCount = sanitizedFolders.length;
+        favoriteCount = sanitizedFavorites.length;
       }
 
       await onRestoreSettings(restoredSettings);
@@ -339,5 +386,33 @@ class DietBackupService {
         errorMessage: '백업 파일 복원 중 오류가 발생했습니다. 형식을 확인해 주세요.',
       );
     }
+  }
+
+  /// 모든 식단 기록, 날짜별 스냅샷, 즐겨찾기/폴더 및 식단 설정을 초기화 (Gemini·화면 켜짐 설정은 유지)
+  Future<void> resetAllDietData({
+    required FutureOr<void> Function(DietSettings) onResetSettings,
+    DatabaseService? databaseService,
+    bool includeDatabase = true,
+  }) async {
+    final dbService = databaseService ??
+        (includeDatabase && AppServices.isInitialized
+            ? AppServices.instance.database
+            : null);
+
+    if (dbService != null) {
+      try {
+        final db = await dbService.database;
+        await db.transaction((txn) async {
+          await txn.delete('meal_entries');
+          await txn.delete('daily_records');
+          await txn.delete('favorite_meals');
+          await txn.delete('favorite_folders');
+        });
+      } on MissingPluginException {
+        // 단위/위젯 테스트 환경에서 sqflite 플랫폼 채널이 없는 경우 무시
+      }
+    }
+
+    await onResetSettings(DietSettings());
   }
 }

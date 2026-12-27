@@ -10,25 +10,32 @@ import '../../theme/app_colors.dart';
 import '../../theme/app_spacing.dart';
 import '../../theme/app_typography.dart';
 import '../common/plate_confirm_dialog.dart';
+import '../common/icons/lucide_icon.dart';
 import '../common/plate_toast.dart';
 import '../common/plate_ui_primitives.dart';
 
-/// 식단 설정 및 기록 JSON 파일 내보내기/가져오기 카드
+/// 식단 설정·기록 JSON 파일 내보내기/가져오기 및 초기화 카드
 class DataBackupCard extends StatefulWidget {
   const DataBackupCard({
     super.key,
-    required this.currentSettings,
+    required this.getCurrentSettings,
     required this.onRestoreSettings,
+    this.onResetSettings,
     this.onDataRestored,
     this.confirmBeforeImport = true,
+    this.confirmBeforeReset = true,
+    this.embeddedInPopup = false,
     this.backupService = const DietBackupService(),
     this.fileStorage = const FilePickerBackupStorage(),
   });
 
-  final DietSettings currentSettings;
+  final DietSettings Function() getCurrentSettings;
   final FutureOr<void> Function(DietSettings) onRestoreSettings;
+  final FutureOr<void> Function(DietSettings)? onResetSettings;
   final Future<void> Function()? onDataRestored;
   final bool confirmBeforeImport;
+  final bool confirmBeforeReset;
+  final bool embeddedInPopup;
   final DietBackupService backupService;
   final BackupFileStorage fileStorage;
 
@@ -55,7 +62,7 @@ class _DataBackupCardState extends State<DataBackupCard> {
     setState(() => _isBusy = true);
     try {
       final jsonString = await widget.backupService.exportJson(
-        currentSettings: widget.currentSettings,
+        currentSettings: widget.getCurrentSettings(),
       );
       final fileName = _buildBackupFileName();
       final saved = await widget.fileStorage.saveJsonFile(
@@ -107,7 +114,7 @@ class _DataBackupCardState extends State<DataBackupCard> {
       if (result.success) {
         await widget.onDataRestored?.call();
         AppLogger.info(
-          '백업 복원 완료 (${result.restoredRecords}일, ${result.restoredMeals}건)',
+          '백업 복원 완료 (${result.restoredRecords}일, 식사 ${result.restoredMeals}건, 폴더 ${result.restoredFolders}개, 즐겨찾기 ${result.restoredFavorites}개)',
         );
         PlateToast.success(
           '복원 완료 (날짜 ${result.restoredRecords}일, 식사 ${result.restoredMeals}건)',
@@ -127,46 +134,95 @@ class _DataBackupCardState extends State<DataBackupCard> {
     }
   }
 
+  Future<void> _handleReset() async {
+    if (_isBusy) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => _isBusy = true);
+    try {
+      if (widget.confirmBeforeReset) {
+        final confirmed = await showPlateConfirmDialog(
+          context,
+          title: '식단 데이터 초기화',
+          message: '모든 식단 기록, 날짜별 스냅샷, 즐겨찾기 및 식단 목표 설정이 초기화됩니다. 이 작업은 되돌릴 수 없습니다.',
+          confirmLabel: '초기화',
+          confirmButtonKey: const Key('backup_reset_confirm'),
+          isDestructive: true,
+        );
+        if (!confirmed || !mounted) return;
+      }
+
+      await widget.backupService.resetAllDietData(
+        onResetSettings: widget.onResetSettings ?? widget.onRestoreSettings,
+      );
+      await widget.onDataRestored?.call();
+      AppLogger.info('식단 데이터 초기화 완료');
+      PlateToast.success('식단 데이터를 초기화했습니다');
+    } catch (e) {
+      AppLogger.error('식단 데이터 초기화 실패: $e');
+      PlateToast.error('식단 데이터 초기화에 실패했습니다');
+    } finally {
+      if (mounted) {
+        setState(() => _isBusy = false);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return PlateSectionCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text('데이터 백업', style: AppTypography.titleMedium),
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (!widget.embeddedInPopup) ...[
+          const Text('데이터 관리', style: AppTypography.titleMedium),
           const SizedBox(height: AppSpacing.xs),
-          const Text(
-            '식단 기록과 날짜별 설정 스냅샷을 JSON 파일로 저장·복원합니다',
-            style: AppTypography.caption,
-          ),
+        ],
+        const Text(
+          '식단 기록, 즐겨찾기, 날짜별 설정 스냅샷을 백업·복원하거나 초기화합니다',
+          style: AppTypography.caption,
+        ),
           const SizedBox(height: AppSpacing.md),
           Opacity(
             opacity: _isBusy ? 0.55 : 1.0,
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Expanded(
-                  child: _BackupButton(
-                    key: const Key('backup_export_btn'),
-                    label: '내보내기',
-                    icon: Icons.upload_outlined,
-                    onTap: _isBusy ? null : _handleExport,
-                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _BackupButton(
+                        key: const Key('backup_export_btn'),
+                        label: '내보내기',
+                        icon: LucideIconType.upload,
+                        onTap: _isBusy ? null : _handleExport,
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: _BackupButton(
+                        key: const Key('backup_import_btn'),
+                        label: '가져오기',
+                        icon: LucideIconType.download,
+                        onTap: _isBusy ? null : _handleImport,
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: AppSpacing.sm),
-                Expanded(
-                  child: _BackupButton(
-                    key: const Key('backup_import_btn'),
-                    label: '가져오기',
-                    icon: Icons.download_outlined,
-                    onTap: _isBusy ? null : _handleImport,
-                  ),
+                const SizedBox(height: AppSpacing.sm),
+                _BackupButton(
+                  key: const Key('backup_reset_btn'),
+                  label: '식단 데이터 초기화',
+                  icon: LucideIconType.trash2,
+                  backgroundColor: AppColors.dangerSoft,
+                  foregroundColor: AppColors.danger,
+                  onTap: _isBusy ? null : _handleReset,
                 ),
               ],
             ),
           ),
         ],
-      ),
     );
+    if (widget.embeddedInPopup) return content;
+    return PlateSectionCard(child: content);
   }
 }
 
@@ -176,11 +232,15 @@ class _BackupButton extends StatelessWidget {
     required this.label,
     required this.icon,
     required this.onTap,
+    this.backgroundColor = AppColors.surfaceElevated,
+    this.foregroundColor = AppColors.textPrimary,
   });
 
   final String label;
-  final IconData icon;
+  final LucideIconType icon;
   final VoidCallback? onTap;
+  final Color backgroundColor;
+  final Color foregroundColor;
 
   @override
   Widget build(BuildContext context) {
@@ -190,15 +250,18 @@ class _BackupButton extends StatelessWidget {
       child: Container(
         height: 44,
         decoration: BoxDecoration(
-          color: AppColors.surfaceElevated,
+          color: backgroundColor,
           borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 17, color: AppColors.textPrimary),
+            LucideIcon(icon: icon, size: 16, color: foregroundColor),
             const SizedBox(width: 6),
-            Text(label, style: AppTypography.label),
+            Text(
+              label,
+              style: AppTypography.label.copyWith(color: foregroundColor),
+            ),
           ],
         ),
       ),

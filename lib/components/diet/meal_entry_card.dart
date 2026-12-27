@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/diet_settings.dart';
 import '../../models/meal_entry.dart';
 import '../../models/meal_nutrition.dart';
+import '../../models/nutrient_type.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_motion.dart';
 import '../../theme/app_spacing.dart';
@@ -13,8 +15,9 @@ import '../../theme/app_typography.dart';
 import '../common/icons/trash_icon.dart';
 
 /// 메인 식단 목록과 즐겨찾기 팝업이 공유하는 공용 식단 블럭 카드
-/// - 좌측: 일일 목표치 대비 점유율의 상대 비율을 나타낸 원형 탄단지 링 + 내부 칼로리
-/// - 우측: 음식 이름 + 선택적 메모 (+ 선택적 우측 액션)
+/// - 상단 좌측: 음식 이름 + 선택적 메모
+/// - 상단 우측: 칼로리 수치(kcal)
+/// - 하단: 일일 목표치 대비 탄단지 점유율 비율의 가로 분할 바
 class MealBlockCard extends StatelessWidget {
   const MealBlockCard({
     super.key,
@@ -28,7 +31,6 @@ class MealBlockCard extends StatelessWidget {
     this.border,
     this.leading,
     this.leadingGap = AppSpacing.md2,
-    this.trailing,
     this.onTap,
   });
 
@@ -42,32 +44,47 @@ class MealBlockCard extends StatelessWidget {
   final BoxBorder? border;
   final Widget? leading;
   final double leadingGap;
-  final Widget? trailing;
   final VoidCallback? onTap;
 
   /// 일일 목표치 대비 각 영양소 점유율의 상대 비율을 계산
+  /// (목표가 0이거나 점유율 합이 0인데 영양소 값이 존재하면 칼로리 기여도 비율로 폴백)
   static ({double carbs, double protein, double fat}) computeMacroBarRatios({
     required MealNutrition nutrition,
     required DietSettings settings,
   }) {
-    final cShare = settings.targetCarbsGrams > 0
-        ? math.max(0.0, nutrition.carbs) / settings.targetCarbsGrams
-        : 0.0;
-    final pShare = settings.targetProteinGrams > 0
-        ? math.max(0.0, nutrition.protein) / settings.targetProteinGrams
-        : 0.0;
-    final fShare = settings.targetFatGrams > 0
-        ? math.max(0.0, nutrition.fat) / settings.targetFatGrams
-        : 0.0;
+    double safePos(double v) => v.isFinite && v > 0 ? v : 0.0;
+    final carbs = safePos(nutrition.carbs);
+    final protein = safePos(nutrition.protein);
+    final fat = safePos(nutrition.fat);
+
+    final cMax = settings.rangeFor(NutrientType.carbs).max;
+    final pMax = settings.rangeFor(NutrientType.protein).max;
+    final fMax = settings.rangeFor(NutrientType.fat).max;
+
+    final cShare = cMax > 0 ? carbs / cMax : 0.0;
+    final pShare = pMax > 0 ? protein / pMax : 0.0;
+    final fShare = fMax > 0 ? fat / fMax : 0.0;
     final total = cShare + pShare + fShare;
-    if (total <= 0) {
-      return (carbs: 0.0, protein: 0.0, fat: 0.0);
+    if (total > 0 && total.isFinite) {
+      return (
+        carbs: cShare / total,
+        protein: pShare / total,
+        fat: fShare / total,
+      );
     }
-    return (
-      carbs: cShare / total,
-      protein: pShare / total,
-      fat: fShare / total,
-    );
+
+    final cKcal = carbs * 4.0;
+    final pKcal = protein * 4.0;
+    final fKcal = fat * 9.0;
+    final kcalTotal = cKcal + pKcal + fKcal;
+    if (kcalTotal > 0 && kcalTotal.isFinite) {
+      return (
+        carbs: cKcal / kcalTotal,
+        protein: pKcal / kcalTotal,
+        fat: fKcal / kcalTotal,
+      );
+    }
+    return (carbs: 0.0, protein: 0.0, fat: 0.0);
   }
 
   @override
@@ -82,55 +99,6 @@ class MealBlockCard extends StatelessWidget {
     final trackColor = backgroundColor == AppColors.surfaceElevated
         ? AppColors.surfaceSubtle
         : AppColors.surfaceElevated;
-
-    final cardContent = Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        if (leading != null) ...[
-          leading!,
-          if (leadingGap > 0) SizedBox(width: leadingGap),
-        ],
-        MealMacroRing(
-          key: Key('meal_macro_ring_$id'),
-          calories: nutrition.calories.round(),
-          carbsRatio: ratios.carbs,
-          proteinRatio: ratios.protein,
-          fatRatio: ratios.fat,
-          trackColor: trackColor,
-        ),
-        const SizedBox(width: AppSpacing.md2),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                name,
-                style: AppTypography.titleMedium,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              if (memoText.isNotEmpty) ...[
-                const SizedBox(height: AppSpacing.xs),
-                Text(
-                  memoText,
-                  key: Key('meal_card_memo_$id'),
-                  style: AppTypography.caption.copyWith(
-                    color: AppColors.textSecondary,
-                  ),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ],
-          ),
-        ),
-        if (trailing != null) ...[
-          const SizedBox(width: AppSpacing.xs),
-          trailing!,
-        ],
-      ],
-    );
 
     final card = AnimatedContainer(
       duration: AppMotion.fast,
@@ -149,7 +117,81 @@ class MealBlockCard extends StatelessWidget {
               border: border,
             )
           : null,
-      child: cardContent,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              if (leading != null) ...[
+                leading!,
+                if (leadingGap > 0) SizedBox(width: leadingGap),
+              ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      name,
+                      style: AppTypography.titleMedium,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    if (memoText.isNotEmpty) ...[
+                      const SizedBox(height: AppSpacing.xs),
+                      Text(
+                        memoText,
+                        key: Key('meal_card_memo_$id'),
+                        style: AppTypography.caption.copyWith(
+                          color: AppColors.textSecondary,
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: AppSpacing.md2),
+              Row(
+                key: Key('meal_calories_$id'),
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Text(
+                    '${nutrition.calories.round()}',
+                    style: AppTypography.metricMedium.copyWith(
+                      fontSize: 18,
+                      height: 1.1,
+                      color: AppColors.textPrimary,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  const SizedBox(width: 3),
+                  Text(
+                    'kcal',
+                    style: AppTypography.caption.copyWith(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm + 2),
+          MealMacroBar(
+            key: Key('meal_macro_bar_$id'),
+            carbsRatio: ratios.carbs,
+            proteinRatio: ratios.protein,
+            fatRatio: ratios.fat,
+            trackColor: trackColor,
+          ),
+        ],
+      ),
     );
 
     if (onTap == null) return card;
@@ -161,143 +203,255 @@ class MealBlockCard extends StatelessWidget {
   }
 }
 
-/// 탄단지 상대 비율을 원형 링으로 그리고 중앙에 칼로리를 표시하는 위젯
-class MealMacroRing extends StatelessWidget {
-  const MealMacroRing({
+/// 탄단지 상대 비율을 깔끔한 가로 분할 pill 바로 표시하는 위젯
+class MealMacroBar extends StatelessWidget {
+  const MealMacroBar({
     super.key,
-    required this.calories,
     required this.carbsRatio,
     required this.proteinRatio,
     required this.fatRatio,
     required this.trackColor,
-    this.size = 56.0,
-    this.strokeWidth = 4.5,
+    this.height = 4.5,
   });
 
-  final int calories;
   final double carbsRatio;
   final double proteinRatio;
   final double fatRatio;
   final Color trackColor;
-  final double size;
-  final double strokeWidth;
+  final double height;
+
+  static const double _segmentGap = 3.0;
+
+  List<(double ratio, Color color)> _filterVisibleSegments(
+    List<(double ratio, Color color)> segments,
+    double maxWidth,
+  ) {
+    if (segments.length <= 1) return segments;
+
+    final visible = List<(double ratio, Color color)>.from(segments);
+    while (visible.length > 1) {
+      final totalRatio =
+          visible.fold<double>(0.0, (sum, seg) => sum + seg.$1);
+      if (totalRatio <= 0) break;
+
+      final usableWidth = maxWidth.isFinite
+          ? math.max(0.0, maxWidth - _segmentGap * (visible.length - 1))
+          : double.infinity;
+
+      final pruned = visible.where((seg) {
+        final share = seg.$1 / totalRatio;
+        if (!usableWidth.isFinite) {
+          return share >= 0.02;
+        }
+        return usableWidth * share >= height;
+      }).toList();
+
+      if (pruned.length == visible.length) break;
+      if (pruned.isEmpty) {
+        final dominant = visible.reduce((a, b) => a.$1 >= b.$1 ? a : b);
+        return [dominant];
+      }
+      visible
+        ..clear()
+        ..addAll(pruned);
+    }
+    return visible;
+  }
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: size,
-      height: size,
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Positioned.fill(
-            child: CustomPaint(
-              painter: _MealMacroRingPainter(
-                carbsRatio: carbsRatio,
-                proteinRatio: proteinRatio,
-                fatRatio: fatRatio,
-                trackColor: trackColor,
-                strokeWidth: strokeWidth,
-              ),
-            ),
+    final segments = <(double ratio, Color color)>[
+      if (carbsRatio > 0) (carbsRatio, AppColors.colorForNutrient(NutrientType.carbs)),
+      if (proteinRatio > 0) (proteinRatio, AppColors.colorForNutrient(NutrientType.protein)),
+      if (fatRatio > 0) (fatRatio, AppColors.colorForNutrient(NutrientType.fat)),
+    ];
+    final radius = BorderRadius.circular(height / 2);
+
+    if (segments.isEmpty) {
+      return SizedBox(
+        height: height,
+        width: double.infinity,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: trackColor,
+            borderRadius: radius,
           ),
-          Padding(
-            padding: EdgeInsets.symmetric(horizontal: strokeWidth + 3),
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '$calories',
-                    style: AppTypography.label.copyWith(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.textPrimary,
-                      height: 1.05,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final visible = _filterVisibleSegments(segments, constraints.maxWidth);
+        return SizedBox(
+          height: height,
+          child: Row(
+            children: [
+              for (var i = 0; i < visible.length; i++) ...[
+                if (i > 0) const SizedBox(width: _segmentGap),
+                Expanded(
+                  flex: (visible[i].$1 * 1000).round().clamp(1, 1000),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: visible[i].$2,
+                      borderRadius: radius,
                     ),
+                    child: const SizedBox.expand(),
                   ),
-                  Text(
-                    'kcal',
-                    style: AppTypography.caption.copyWith(
-                      fontSize: 9,
-                      fontWeight: FontWeight.w500,
-                      color: AppColors.textSecondary,
-                      height: 1.1,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+                ),
+              ],
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 }
 
-class _MealMacroRingPainter extends CustomPainter {
-  const _MealMacroRingPainter({
-    required this.carbsRatio,
-    required this.proteinRatio,
-    required this.fatRatio,
-    required this.trackColor,
-    required this.strokeWidth,
+/// 스와이프 시 뒤쪽 영역에 적용할 배경·안쪽 테두리 스타일
+class MealSwipeBackingStyle {
+  const MealSwipeBackingStyle({
+    required this.backgroundColor,
+    required this.borderColor,
+    required this.reachedBorderColor,
   });
 
-  final double carbsRatio;
-  final double proteinRatio;
-  final double fatRatio;
-  final Color trackColor;
-  final double strokeWidth;
+  final Color backgroundColor;
+  final Color borderColor;
+  final Color reachedBorderColor;
+
+  static const MealSwipeBackingStyle neutralAdd = MealSwipeBackingStyle(
+    backgroundColor: AppColors.surfaceElevated,
+    borderColor: Color(0x3DF5F5F5),
+    reachedBorderColor: Color(0x73F5F5F5),
+  );
+
+  static const MealSwipeBackingStyle dangerDelete = MealSwipeBackingStyle(
+    backgroundColor: AppColors.dangerSoft,
+    borderColor: Color(0x59EF4444),
+    reachedBorderColor: Color(0xA6EF4444),
+  );
+}
+
+/// 메인 식단 목록과 즐겨찾기 타일이 공유하는 공용 스와이프 래퍼
+/// - 뒤쪽 영역에 카드 안쪽으로 정렬된 border(바깥 돌출 방지)
+/// - 스와이프 진행도에 비례해 앞쪽 카드 투명화
+/// - 임계점 통과 시 햅틱 피드백
+class MealSwipeActionCard extends StatefulWidget {
+  const MealSwipeActionCard({
+    super.key,
+    required this.dismissibleKey,
+    this.backingKey,
+    this.opacityKey,
+    required this.borderRadius,
+    required this.direction,
+    this.dismissThresholds = const <DismissDirection, double>{},
+    this.background,
+    this.secondaryBackground,
+    this.startToEndStyle,
+    this.endToStartStyle,
+    this.confirmDismiss,
+    this.onDismissed,
+    required this.child,
+  });
+
+  final Key dismissibleKey;
+  final Key? backingKey;
+  final Key? opacityKey;
+  final BorderRadius borderRadius;
+  final DismissDirection direction;
+  final Map<DismissDirection, double> dismissThresholds;
+  final Widget? background;
+  final Widget? secondaryBackground;
+  final MealSwipeBackingStyle? startToEndStyle;
+  final MealSwipeBackingStyle? endToStartStyle;
+  final ConfirmDismissCallback? confirmDismiss;
+  final DismissDirectionCallback? onDismissed;
+  final Widget child;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height / 2);
-    final radius = (math.min(size.width, size.height) - strokeWidth) / 2;
-    if (radius <= 0) return;
+  State<MealSwipeActionCard> createState() => _MealSwipeActionCardState();
+}
 
-    final trackPaint = Paint()
-      ..color = trackColor
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth;
-    canvas.drawCircle(center, radius, trackPaint);
+class _MealSwipeActionCardState extends State<MealSwipeActionCard> {
+  final ValueNotifier<double> _swipeProgress = ValueNotifier<double>(0.0);
+  DismissDirection? _activeDirection;
+  bool _isThresholdReached = false;
 
-    final segments = <(double ratio, Color color)>[
-      if (carbsRatio > 0) (carbsRatio, AppColors.accentAmber),
-      if (proteinRatio > 0) (proteinRatio, AppColors.accentBlue),
-      if (fatRatio > 0) (fatRatio, AppColors.accentOrange),
-    ];
-    if (segments.isEmpty) return;
-
-    const gapAngle = 0.08;
-    final totalGap = segments.length > 1 ? gapAngle * segments.length : 0.0;
-    final totalSweep = (2 * math.pi) - totalGap;
-    final rect = Rect.fromCircle(center: center, radius: radius);
-
-    var startAngle = -math.pi / 2;
-    for (final (ratio, color) in segments) {
-      final sweepAngle = totalSweep * ratio.clamp(0.0, 1.0);
-      if (sweepAngle > 0) {
-        final segPaint = Paint()
-          ..color = color
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = strokeWidth
-          ..strokeCap = StrokeCap.butt;
-        canvas.drawArc(rect, startAngle, sweepAngle, false, segPaint);
-      }
-      startAngle += sweepAngle + (segments.length > 1 ? gapAngle : 0.0);
-    }
+  @override
+  void dispose() {
+    _swipeProgress.dispose();
+    super.dispose();
   }
 
   @override
-  bool shouldRepaint(covariant _MealMacroRingPainter oldDelegate) {
-    return oldDelegate.carbsRatio != carbsRatio ||
-        oldDelegate.proteinRatio != proteinRatio ||
-        oldDelegate.fatRatio != fatRatio ||
-        oldDelegate.trackColor != trackColor ||
-        oldDelegate.strokeWidth != strokeWidth;
+  Widget build(BuildContext context) {
+    final MealSwipeBackingStyle? style;
+    switch (_activeDirection) {
+      case DismissDirection.startToEnd:
+        style = widget.startToEndStyle;
+      case DismissDirection.endToStart:
+        style = widget.endToStartStyle;
+      default:
+        style = null;
+    }
+
+    final backingColor = style?.backgroundColor ?? Colors.transparent;
+    final backingBorder = style != null
+        ? Border.all(
+            color: _isThresholdReached
+                ? style.reachedBorderColor
+                : style.borderColor,
+            width: 1.0,
+            strokeAlign: BorderSide.strokeAlignInside,
+          )
+        : null;
+
+    return ClipRRect(
+      borderRadius: widget.borderRadius,
+      child: DecoratedBox(
+        key: widget.backingKey,
+        decoration: BoxDecoration(
+          color: backingColor,
+          borderRadius: widget.borderRadius,
+          border: backingBorder,
+        ),
+        child: Dismissible(
+          key: widget.dismissibleKey,
+          direction: widget.direction,
+          dismissThresholds: widget.dismissThresholds,
+          onUpdate: (details) {
+            _swipeProgress.value = details.progress.clamp(0.0, 1.0);
+            if (details.reached && !details.previousReached) {
+              HapticFeedback.mediumImpact();
+            }
+            final nextDirection =
+                details.progress > 0 ? details.direction : null;
+            final nextReached = details.progress > 0 && details.reached;
+            if (nextDirection != _activeDirection ||
+                nextReached != _isThresholdReached) {
+              setState(() {
+                _activeDirection = nextDirection;
+                _isThresholdReached = nextReached;
+              });
+            }
+          },
+          background: widget.background,
+          secondaryBackground: widget.secondaryBackground,
+          confirmDismiss: widget.confirmDismiss,
+          onDismissed: widget.onDismissed,
+          child: ValueListenableBuilder<double>(
+            valueListenable: _swipeProgress,
+            child: widget.child,
+            builder: (_, progress, child) => Opacity(
+              key: widget.opacityKey,
+              opacity: (1.0 - progress).clamp(0.0, 1.0),
+              child: child,
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -334,7 +488,6 @@ class _AnimatedMealEntryCardState extends State<AnimatedMealEntryCard>
   AnimationController? _controller;
   Animation<double>? _curve;
   Animation<double>? _scale;
-  DismissDirection? _activeSwipeDirection;
 
   @override
   void initState() {
@@ -396,89 +549,72 @@ class _AnimatedMealEntryCardState extends State<AnimatedMealEntryCard>
         direction = DismissDirection.endToStart;
       }
 
-      final Color backingColor;
-      switch (_activeSwipeDirection) {
-        case DismissDirection.startToEnd:
-          backingColor = AppColors.surfaceElevated;
-        case DismissDirection.endToStart:
-          backingColor = AppColors.dangerSoft;
-        default:
-          backingColor = Colors.transparent;
-      }
-
-      content = ClipRRect(
+      content = MealSwipeActionCard(
+        dismissibleKey: Key('meal_dismissible_${e.id}'),
+        backingKey: Key('meal_swipe_backing_${e.id}'),
+        opacityKey: Key('meal_swipe_opacity_${e.id}'),
         borderRadius: effectiveRadius,
-        child: ColoredBox(
-          color: backingColor,
-          child: Dismissible(
-            key: Key('meal_dismissible_${e.id}'),
-            direction: direction,
-            dismissThresholds: const {
-              DismissDirection.startToEnd: 0.25,
-              DismissDirection.endToStart: 0.35,
-            },
-            onUpdate: (details) {
-              final next = details.progress > 0 ? details.direction : null;
-              if (next != _activeSwipeDirection) {
-                setState(() => _activeSwipeDirection = next);
-              }
-            },
-            background: Container(
-              alignment: Alignment.centerLeft,
-              padding: const EdgeInsets.only(left: 20),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(
-                    Icons.add_rounded,
-                    size: 20,
-                    color: AppColors.textPrimary,
-                  ),
-                  const SizedBox(width: AppSpacing.xs2),
-                  Text(
-                    '식단에 추가',
-                    style: AppTypography.label.copyWith(
-                      color: AppColors.textPrimary,
-                    ),
-                  ),
-                ],
+        direction: direction,
+        dismissThresholds: const {
+          DismissDirection.startToEnd: 0.25,
+          DismissDirection.endToStart: 0.35,
+        },
+        startToEndStyle: MealSwipeBackingStyle.neutralAdd,
+        endToStartStyle: MealSwipeBackingStyle.dangerDelete,
+        background: Container(
+          alignment: Alignment.centerLeft,
+          padding: const EdgeInsets.only(left: 20),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.add_rounded,
+                size: 20,
+                color: AppColors.textPrimary,
               ),
-            ),
-            secondaryBackground: Container(
-              alignment: Alignment.centerRight,
-              padding: const EdgeInsets.only(right: 20),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '삭제',
-                    style: AppTypography.label.copyWith(
-                      color: AppColors.danger,
-                    ),
-                  ),
-                  const SizedBox(width: AppSpacing.xs2),
-                  const TrashIcon(
-                    size: 18,
-                    color: AppColors.danger,
-                  ),
-                ],
+              const SizedBox(width: AppSpacing.xs2),
+              Text(
+                '식단에 추가',
+                style: AppTypography.label.copyWith(
+                  color: AppColors.textPrimary,
+                ),
               ),
-            ),
-            confirmDismiss: (dir) async {
-              if (dir == DismissDirection.startToEnd) {
-                await widget.onAddToDiet?.call();
-                return false;
-              }
-              return widget.onDelete != null;
-            },
-            onDismissed: (dir) {
-              if (dir == DismissDirection.endToStart) {
-                widget.onDelete?.call();
-              }
-            },
-            child: tappableCard,
+            ],
           ),
         ),
+        secondaryBackground: Container(
+          alignment: Alignment.centerRight,
+          padding: const EdgeInsets.only(right: 20),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '삭제',
+                style: AppTypography.label.copyWith(
+                  color: AppColors.danger,
+                ),
+              ),
+              const SizedBox(width: AppSpacing.xs2),
+              const TrashIcon(
+                size: 18,
+                color: AppColors.danger,
+              ),
+            ],
+          ),
+        ),
+        confirmDismiss: (dir) async {
+          if (dir == DismissDirection.startToEnd) {
+            await widget.onAddToDiet?.call();
+            return false;
+          }
+          return widget.onDelete != null;
+        },
+        onDismissed: (dir) {
+          if (dir == DismissDirection.endToStart) {
+            widget.onDelete?.call();
+          }
+        },
+        child: tappableCard,
       );
     }
 

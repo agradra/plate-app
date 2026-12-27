@@ -1,23 +1,24 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/daily_record.dart';
 import '../../models/diet_settings.dart';
-import '../../models/meal_nutrition.dart';
 import '../../state/diet_log_controller.dart';
 import '../../state/diet_settings_controller.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_motion.dart';
 import '../../theme/app_spacing.dart';
 import '../../theme/app_typography.dart';
+import '../common/plate_ui_primitives.dart';
+import 'diet_progress_header.dart';
 
 /// 좌측 사이드 팝업 내부에 렌더링되는 세로 스크롤형 식단 달력 막대 그래프
 /// - 가장 아래가 오늘(index 0), 위로 스크롤할수록 과거 날짜
-/// - 왼쪽: 날짜, 오른쪽: 칼로리 가로 막대 + 목표 칼로리 기준 표시선
-/// - 오차율(허용/경고)에 따라 막대 색상 변경
-/// - 스크롤하거나 항목을 탭하면 해당 날짜로 즉시 식단 화면과 하단 버튼 갱신
+/// - 항목을 탭하면 스크롤 고정 없이 즉시 선택 상태와 식단 화면 갱신
+/// - 팝업 진입 시 오늘은 하단, 과거 선택 날짜는 최대 세로 중앙에 배치
+/// - 오른쪽: `InsetSegmentedBar` 기반 목표 범위 바 + 달성률(%)
+/// - 과거 기록이 있는 사이의 빈 날짜는 선택 불가 `X` 행으로 표시
 class DietCalendarSidebar extends StatefulWidget {
   const DietCalendarSidebar({
     super.key,
@@ -29,7 +30,6 @@ class DietCalendarSidebar extends StatefulWidget {
   final DietSettingsController settingsController;
 
   static const double rowHeight = 48.0;
-  static const double targetLineRatio = 0.72;
 
   @override
   State<DietCalendarSidebar> createState() => _DietCalendarSidebarState();
@@ -39,90 +39,141 @@ class _DietCalendarSidebarState extends State<DietCalendarSidebar> {
   static const double _rowHorizontalPad = 12.0;
   static const double _dateColumnWidth = 68.0;
   static const double _dateToBarGap = 8.0;
+  static const double _barToPercentGap = 8.0;
+  static const double _percentColumnWidth = 38.0;
   static const List<String> _weekdays = ['월', '화', '수', '목', '금', '토', '일'];
 
-  late final DateTime _logicalToday;
-  late final String _todayStr;
   late final ScrollController _scrollController;
+  late Listenable _combinedListenable;
 
   List<String> _cachedDates = const [];
   int _selectedIndex = 0;
-  int _scrollAnimSeq = 0;
-  bool _isAnimatingScroll = false;
-  Timer? _loadDebounceTimer;
+  double? _lastViewportHeight;
+  bool _didInitialScroll = false;
+
+  double _centerBottom(double viewportHeight) =>
+      math.max(0.0, (viewportHeight - DietCalendarSidebar.rowHeight) / 2);
+
+  double _targetScrollOffset(int index, double viewportHeight) {
+    final ideal =
+        index * DietCalendarSidebar.rowHeight - _centerBottom(viewportHeight);
+    if (!_scrollController.hasClients) {
+      return math.max(0.0, ideal);
+    }
+    return ideal.clamp(0.0, _scrollController.position.maxScrollExtent);
+  }
+
+  void _jumpToSelectedIfReady(int index) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !_scrollController.hasClients ||
+          _lastViewportHeight == null) {
+        return;
+      }
+      final target = _targetScrollOffset(index, _lastViewportHeight!);
+      if ((_scrollController.offset - target).abs() > 0.5) {
+        _scrollController.jumpTo(target);
+      }
+    });
+  }
 
   @override
   void initState() {
     super.initState();
     final settings = widget.settingsController.settings;
-    _todayStr = settings.resolveLogicalDate(DateTime.now());
-    _logicalToday = _parseDate(_todayStr);
+    final todayStr = settings.resolveLogicalDate(DateTime.now());
 
-    _cachedDates = _buildVisibleDates(settings);
+    _cachedDates = _buildVisibleDates(settings, todayStr);
     final selectedIdx = _cachedDates.indexOf(widget.logController.selectedDate);
     _selectedIndex = selectedIdx >= 0 ? selectedIdx : 0;
 
-    _scrollController = ScrollController(
-      initialScrollOffset: _selectedIndex * DietCalendarSidebar.rowHeight,
-    );
-    _scrollController.addListener(_handleScroll);
+    _scrollController = ScrollController();
+    _combinedListenable = Listenable.merge([
+      widget.logController,
+      widget.settingsController,
+    ]);
 
     _loadAllSummaries();
   }
 
   @override
+  void didUpdateWidget(covariant DietCalendarSidebar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.logController != widget.logController ||
+        oldWidget.settingsController != widget.settingsController) {
+      _combinedListenable = Listenable.merge([
+        widget.logController,
+        widget.settingsController,
+      ]);
+    }
+  }
+
+  @override
   void dispose() {
-    _loadDebounceTimer?.cancel();
-    _scrollController.removeListener(_handleScroll);
     _scrollController.dispose();
     super.dispose();
   }
 
-  List<String> _buildVisibleDates(DietSettings fallbackSettings) {
-    final dates = <String>{_todayStr};
+  static String _formatDateKey(DateTime date) {
+    final y = date.year.toString().padLeft(4, '0');
+    final m = date.month.toString().padLeft(2, '0');
+    final d = date.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
+  List<String> _buildVisibleDates(
+    DietSettings fallbackSettings,
+    String todayStr,
+  ) {
+    final anchorDates = <String>{todayStr};
     for (final entry in widget.logController.dailySummaries.entries) {
-      if (entry.value.mealCount > 0 && entry.key.compareTo(_todayStr) <= 0) {
-        dates.add(entry.key);
+      if (entry.value.mealCount > 0 && entry.key.compareTo(todayStr) <= 0) {
+        anchorDates.add(entry.key);
       }
     }
     final currentSelected = widget.logController.selectedDate;
-    if (currentSelected.compareTo(_todayStr) <= 0) {
-      final summary = widget.logController.summaryForDate(
-        currentSelected,
-        fallbackSettings,
-      );
-      if (summary.mealCount > 0) {
-        dates.add(currentSelected);
+    if (currentSelected.compareTo(todayStr) <= 0) {
+      anchorDates.add(currentSelected);
+    }
+
+    var oldestStr = todayStr;
+    for (final d in anchorDates) {
+      if (d.compareTo(oldestStr) < 0) {
+        oldestStr = d;
       }
     }
-    final sorted = dates.toList()..sort((a, b) => b.compareTo(a));
-    return sorted;
+
+    final today = _parseDate(todayStr);
+    final oldest = _parseDate(oldestStr);
+    final result = <String>[];
+    for (var i = 0; ; i++) {
+      final date = DateTime(today.year, today.month, today.day - i);
+      final key = _formatDateKey(date);
+      result.add(key);
+      if (date.year == oldest.year &&
+          date.month == oldest.month &&
+          date.day == oldest.day) {
+        break;
+      }
+    }
+    return result;
   }
 
   Future<void> _loadAllSummaries() async {
     final settings = widget.settingsController.settings;
+    final todayStr = settings.resolveLogicalDate(DateTime.now());
     await widget.logController.loadCalendarSummaries(
-      endDate: _todayStr,
+      endDate: todayStr,
       fallbackSettings: settings,
     );
     if (!mounted) return;
-    final updated = _buildVisibleDates(widget.settingsController.settings);
+    final latestSettings = widget.settingsController.settings;
+    final latestToday = latestSettings.resolveLogicalDate(DateTime.now());
+    final updated = _buildVisibleDates(latestSettings, latestToday);
     final idx = updated.indexOf(widget.logController.selectedDate);
-    final nextSelected = idx >= 0 ? idx : 0;
-    setState(() {
-      _cachedDates = updated;
-      _selectedIndex = nextSelected;
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scrollController.hasClients) return;
-      final targetOffset = nextSelected * DietCalendarSidebar.rowHeight;
-      if ((_scrollController.offset - targetOffset).abs() > 0.5) {
-        _scrollAnimSeq++;
-        _isAnimatingScroll = true;
-        _scrollController.jumpTo(targetOffset);
-        _isAnimatingScroll = false;
-      }
-    });
+    _cachedDates = updated;
+    _selectedIndex = idx >= 0 ? idx : 0;
+    _jumpToSelectedIfReady(_selectedIndex);
   }
 
   static DateTime _parseDate(String dateStr) {
@@ -137,282 +188,161 @@ class _DietCalendarSidebarState extends State<DietCalendarSidebar> {
     return DateTime(y, m, d);
   }
 
-  void _scheduleLoadDate(String dateStr) {
-    _loadDebounceTimer?.cancel();
-    _loadDebounceTimer = Timer(const Duration(milliseconds: 60), () {
-      if (!mounted) return;
-      if (widget.logController.selectedDate != dateStr) {
-        widget.logController.loadDate(
-          dateStr,
-          widget.settingsController.settings,
-        );
-      }
-    });
-  }
-
-  void _handleScroll() {
-    if (!_scrollController.hasClients || _cachedDates.isEmpty) return;
-    if (_isAnimatingScroll) return;
-
-    final offset = _scrollController.offset;
-    final index = (offset / DietCalendarSidebar.rowHeight)
-        .round()
-        .clamp(0, _cachedDates.length - 1);
-
-    if (index != _selectedIndex) {
-      setState(() {
-        _selectedIndex = index;
-      });
-      _scheduleLoadDate(_cachedDates[index]);
-    }
-  }
-
-  bool _handleScrollEnd(ScrollEndNotification notification) {
-    if (!_scrollController.hasClients ||
-        _cachedDates.isEmpty ||
-        _isAnimatingScroll) {
-      return false;
-    }
-    final clampedIndex = _selectedIndex.clamp(0, _cachedDates.length - 1);
-    final targetOffset = clampedIndex * DietCalendarSidebar.rowHeight;
-    if ((_scrollController.offset - targetOffset).abs() <= 0.5) {
-      return false;
-    }
-
-    final seq = ++_scrollAnimSeq;
-    _isAnimatingScroll = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scrollController.hasClients || seq != _scrollAnimSeq) {
-        return;
-      }
-      _scrollController
-          .animateTo(
-        targetOffset,
-        duration: AppMotion.fast,
-        curve: AppMotion.standardCurve,
-      )
-          .whenComplete(() {
-        if (seq == _scrollAnimSeq) {
-          _isAnimatingScroll = false;
-        }
-      });
-    });
-    return false;
-  }
-
   void _selectIndex(int index) {
     if (_cachedDates.isEmpty) return;
-    _loadDebounceTimer?.cancel();
     final clamped = index.clamp(0, _cachedDates.length - 1);
     final dateStr = _cachedDates[clamped];
+    final settings = widget.settingsController.settings;
+
     setState(() {
       _selectedIndex = clamped;
     });
     if (widget.logController.selectedDate != dateStr) {
-      widget.logController.loadDate(
-        dateStr,
-        widget.settingsController.settings,
-      );
-    }
-    if (!_scrollController.hasClients) return;
-    final targetOffset = clamped * DietCalendarSidebar.rowHeight;
-    if ((_scrollController.offset - targetOffset).abs() <= 0.5) return;
-
-    final seq = ++_scrollAnimSeq;
-    _isAnimatingScroll = true;
-    _scrollController
-        .animateTo(
-      targetOffset,
-      duration: AppMotion.normal,
-      curve: AppMotion.standardCurve,
-    )
-        .whenComplete(() {
-      if (seq == _scrollAnimSeq) {
-        _isAnimatingScroll = false;
-      }
-    });
-  }
-
-  Color _barColorFor(DailyCalorieSummary summary, {required bool isToday}) {
-    if (summary.mealCount <= 0) {
-      return AppColors.surfaceSubtle;
-    }
-    final status = isToday
-        ? summary.settingsSnapshot.evaluateUpperStatus(
-            summary.totalCalories,
-            summary.targetCalories,
-          )
-        : summary.settingsSnapshot.evaluateProgress(
-            summary.totalCalories,
-            summary.targetCalories,
-          );
-    switch (status) {
-      case DietGoalStatus.success:
-        return AppColors.accent;
-      case DietGoalStatus.warning:
-        return AppColors.warning;
-      case DietGoalStatus.fail:
-        return AppColors.danger;
+      widget.logController.loadDate(dateStr, settings);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        widget.logController,
-        widget.settingsController,
-      ]),
+      listenable: _combinedListenable,
       builder: (context, _) {
         final fallbackSettings = widget.settingsController.settings;
-        final visibleDates = _buildVisibleDates(fallbackSettings);
+        final todayStr = fallbackSettings.resolveLogicalDate(DateTime.now());
+        final logicalToday = _parseDate(todayStr);
+        final visibleDates = _buildVisibleDates(fallbackSettings, todayStr);
         _cachedDates = visibleDates;
+        final controllerIdx = visibleDates.indexOf(
+          widget.logController.selectedDate,
+        );
         final activeIndex = visibleDates.isEmpty
-            ? 0
-            : _selectedIndex.clamp(0, visibleDates.length - 1);
+            ? -1
+            : (controllerIdx >= 0
+                ? controllerIdx
+                : _selectedIndex.clamp(0, visibleDates.length - 1));
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // 세로 스크롤 막대 그래프 본문 (아래=오늘, 위로 갈수록 기록된 과거 날짜)
+            // 세로 스크롤 막대 그래프 본문 (아래=오늘, 위로 갈수록 과거 날짜)
             Expanded(
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  final barTrackLeft = _rowHorizontalPad +
-                      _dateColumnWidth +
-                      _dateToBarGap;
-                  final rawTrackWidth = math.max(
-                    0.0,
-                    constraints.maxWidth - barTrackLeft - _rowHorizontalPad,
-                  );
-                  final minTrackWidth = math.min(60.0, constraints.maxWidth);
-                  final barTrackWidth =
-                      rawTrackWidth.clamp(minTrackWidth, constraints.maxWidth);
-                  final targetLineX = barTrackLeft +
-                      barTrackWidth * DietCalendarSidebar.targetLineRatio;
+                  _lastViewportHeight = constraints.maxHeight;
+                  if (!_didInitialScroll) {
+                    _didInitialScroll = true;
+                    if (activeIndex >= 0) {
+                      _jumpToSelectedIfReady(activeIndex);
+                    }
+                  }
                   final topPadding = math.max(
-                    26.0,
-                    constraints.maxHeight - DietCalendarSidebar.rowHeight,
+                    AppSpacing.sm,
+                    _centerBottom(constraints.maxHeight),
                   );
 
                   return Stack(
+                    clipBehavior: Clip.hardEdge,
                     children: [
-                      // 1. 하단 고정 활성 날짜 선택 영역 (스크롤 시 이 위치의 날짜가 선택됨)
-                      Positioned(
-                        left: AppSpacing.xs2,
-                        right: AppSpacing.xs2,
-                        bottom: 0,
-                        height: DietCalendarSidebar.rowHeight,
-                        child: IgnorePointer(
-                          child: Container(
-                            key: const Key('calendar_active_slot'),
-                            decoration: BoxDecoration(
-                              color: AppColors.surfaceElevated,
-                              borderRadius: BorderRadius.circular(
-                                AppSpacing.radiusSm,
-                              ),
-                              border: Border.all(
-                                color: AppColors.borderStrong,
-                                width: 1,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-
-                      // 2. 막대 그래프 스크롤 목록 (reverse: true -> index 0 오늘이 맨 아래)
-                      NotificationListener<ScrollEndNotification>(
-                        onNotification: _handleScrollEnd,
-                        child: ListView.builder(
-                          key: const Key('calendar_bar_list'),
-                          controller: _scrollController,
-                          reverse: true,
-                          physics: const ClampingScrollPhysics(),
-                          padding: EdgeInsets.only(top: topPadding),
-                          itemExtent: DietCalendarSidebar.rowHeight,
-                          itemCount: visibleDates.length,
-                          itemBuilder: (context, index) {
-                            final dateKey = visibleDates[index];
-                            final date = _parseDate(dateKey);
-                            final summary = widget.logController.summaryForDate(
-                              dateKey,
-                              fallbackSettings,
-                            );
-                            final isSelected = index == activeIndex;
-                            final isRowToday = dateKey == _todayStr;
-                            final barColor =
-                                _barColorFor(summary, isToday: isRowToday);
-                            final target = summary.targetCalories;
-                            final widthFactor = target > 0 &&
-                                    summary.totalCalories > 0
-                                ? ((summary.totalCalories / target) *
-                                        DietCalendarSidebar.targetLineRatio)
-                                    .clamp(0.03, 1.0)
-                                : 0.0;
-
-                            return _CalendarBarRow(
-                              key: Key('calendar_day_$dateKey'),
-                              date: date,
-                              weekdayLabel: _weekdays[date.weekday - 1],
-                              showYear: date.year != _logicalToday.year,
-                              isToday: isRowToday,
-                              isSelected: isSelected,
-                              summary: summary,
-                              barColor: barColor,
-                              widthFactor: widthFactor,
-                              horizontalPadding: _rowHorizontalPad,
-                              dateColumnWidth: _dateColumnWidth,
-                              dateToBarGap: _dateToBarGap,
-                              onTap: () => _selectIndex(index),
+                      // 0층: 선택 날짜를 따라 부드럽게 이동하는 단일 하이라이트 사각형
+                      if (activeIndex >= 0)
+                        TweenAnimationBuilder<double>(
+                          tween: Tween<double>(end: activeIndex.toDouble()),
+                          duration: AppMotion.normal,
+                          curve: AppMotion.standardCurve,
+                          builder: (context, animatedIndex, _) {
+                            return AnimatedBuilder(
+                              animation: _scrollController,
+                              builder: (context, _) {
+                                final scrollOffset = _scrollController.hasClients
+                                    ? _scrollController.offset
+                                    : _targetScrollOffset(
+                                        activeIndex,
+                                        constraints.maxHeight,
+                                      );
+                                final bottom = animatedIndex *
+                                        DietCalendarSidebar.rowHeight -
+                                    scrollOffset;
+                                return Positioned(
+                                  left: AppSpacing.xs2,
+                                  right: AppSpacing.xs2,
+                                  bottom: bottom,
+                                  height: DietCalendarSidebar.rowHeight,
+                                  child: IgnorePointer(
+                                    child: DecoratedBox(
+                                      key: const Key('calendar_active_slot'),
+                                      decoration: BoxDecoration(
+                                        color: AppColors.surfaceElevated,
+                                        borderRadius: BorderRadius.circular(
+                                          AppSpacing.radiusSm,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
                             );
                           },
                         ),
-                      ),
+                      ListView.builder(
+                        key: const Key('calendar_bar_list'),
+                        controller: _scrollController,
+                        reverse: true,
+                        physics: const ClampingScrollPhysics(),
+                        padding: EdgeInsets.only(top: topPadding),
+                        itemExtent: DietCalendarSidebar.rowHeight,
+                        itemCount: visibleDates.length,
+                        itemBuilder: (context, index) {
+                          final dateKey = visibleDates[index];
+                          final date = _parseDate(dateKey);
+                          final summary = widget.logController.summaryForDate(
+                            dateKey,
+                            fallbackSettings,
+                          );
+                          final isSelected = index == activeIndex;
+                          final isRowToday = dateKey == todayStr;
+                          final hasBar = summary.mealCount > 0 || isRowToday;
+                          final status = summary.settingsSnapshot.evaluateRange(
+                            summary.totalCalories,
+                            summary.settingsSnapshot.calorieRange,
+                          );
 
-                      // 3. 목표 칼로리 세로 기준 표시선 (모든 막대를 관통)
-                      Positioned(
-                        key: const Key('calendar_target_line'),
-                        left: targetLineX - 0.75,
-                        top: 22,
-                        bottom: 4,
-                        child: IgnorePointer(
-                          child: CustomPaint(
-                            size: const Size(1.5, double.infinity),
-                            painter: _DashedVerticalLinePainter(
-                              color: AppColors.primary.withValues(alpha: 0.45),
-                            ),
-                          ),
+                          return _CalendarBarRow(
+                            key: Key('calendar_day_$dateKey'),
+                            date: date,
+                            weekdayLabel: _weekdays[date.weekday - 1],
+                            showYear: date.year != logicalToday.year,
+                            isToday: isRowToday,
+                            isSelected: isSelected,
+                            hasBar: hasBar,
+                            summary: summary,
+                            status: status,
+                            horizontalPadding: _rowHorizontalPad,
+                            dateColumnWidth: _dateColumnWidth,
+                            dateToBarGap: _dateToBarGap,
+                            barToPercentGap: _barToPercentGap,
+                            percentColumnWidth: _percentColumnWidth,
+                            onTap: () => _selectIndex(index),
+                          );
+                        },
+                      ),
+                      const Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: PlateEdgeFadeMask(
+                          color: AppColors.surface,
+                          height: 18,
+                          fromTop: true,
                         ),
                       ),
-
-                      // 4. 기준 표시선 상단 '목표' 라벨
-                      Positioned(
-                        left: (targetLineX - 18).clamp(
-                          barTrackLeft,
-                          (constraints.maxWidth - 44).clamp(barTrackLeft, 9999),
-                        ),
-                        top: 2,
-                        child: IgnorePointer(
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppColors.surfaceSubtle,
-                              borderRadius: BorderRadius.circular(
-                                AppSpacing.radiusFull,
-                              ),
-                            ),
-                            child: Text(
-                              '목표',
-                              style: AppTypography.caption.copyWith(
-                                fontSize: 10,
-                                color: AppColors.textPrimary,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
+                      const Positioned(
+                        bottom: 0,
+                        left: 0,
+                        right: 0,
+                        child: PlateEdgeFadeMask(
+                          color: AppColors.surface,
+                          height: 12,
+                          fromTop: false,
                         ),
                       ),
                     ],
@@ -436,12 +366,14 @@ class _CalendarBarRow extends StatelessWidget {
     required this.showYear,
     required this.isToday,
     required this.isSelected,
+    required this.hasBar,
     required this.summary,
-    required this.barColor,
-    required this.widthFactor,
+    required this.status,
     required this.horizontalPadding,
     required this.dateColumnWidth,
     required this.dateToBarGap,
+    required this.barToPercentGap,
+    required this.percentColumnWidth,
     required this.onTap,
   });
 
@@ -450,13 +382,15 @@ class _CalendarBarRow extends StatelessWidget {
   final bool showYear;
   final bool isToday;
   final bool isSelected;
+  final bool hasBar;
   final DailyCalorieSummary summary;
-  final Color barColor;
-  final double widthFactor;
+  final DietGoalStatus status;
   final double horizontalPadding;
   final double dateColumnWidth;
   final double dateToBarGap;
-  final VoidCallback onTap;
+  final double barToPercentGap;
+  final double percentColumnWidth;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -465,7 +399,33 @@ class _CalendarBarRow extends StatelessWidget {
     final dateText = showYear
         ? '${(date.year % 100).toString().padLeft(2, '0')}.$mm.$dd'
         : '$mm.$dd';
-    final hasMeals = summary.mealCount > 0;
+    final calRange = summary.settingsSnapshot.calorieRange;
+    final rawRatio = calRange.max > 0
+        ? (summary.totalCalories / calRange.max)
+        : (summary.totalCalories > 0 ? 1.0 : 0.0);
+    final percent = (rawRatio * 100).round();
+
+    final Color percentColor;
+    switch (status) {
+      case DietGoalStatus.over:
+        percentColor = AppColors.danger;
+      case DietGoalStatus.inRange:
+        percentColor = AppColors.paletteGreen;
+      case DietGoalStatus.under:
+        percentColor =
+            isSelected ? AppColors.textPrimary : AppColors.textSecondary;
+    }
+
+    final dateColor = isSelected
+        ? AppColors.textPrimary
+        : (hasBar
+            ? AppColors.textSecondary
+            : AppColors.textMuted.withValues(alpha: 0.7));
+    final subColor = isSelected
+        ? (isToday ? AppColors.textPrimary : AppColors.textSecondary)
+        : (hasBar
+            ? (isToday ? AppColors.textPrimary : AppColors.textMuted)
+            : AppColors.textMuted.withValues(alpha: 0.55));
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -473,150 +433,188 @@ class _CalendarBarRow extends StatelessWidget {
       child: Padding(
         padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
         child: Row(
-          children: [
-            // 왼쪽 날짜 라벨
-            SizedBox(
-              width: dateColumnWidth,
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    dateText,
-                    maxLines: 1,
-                    softWrap: false,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTypography.label.copyWith(
-                      fontSize: showYear ? 11.5 : 13,
-                      height: 1.15,
-                      fontWeight:
-                          isSelected ? FontWeight.w700 : FontWeight.w500,
-                      color: isSelected
-                          ? AppColors.textPrimary
-                          : AppColors.textSecondary,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
+              children: [
+                // 왼쪽 날짜 라벨
+                SizedBox(
+                  width: dateColumnWidth,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        dateText,
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTypography.label.copyWith(
+                          fontSize: showYear ? 11.5 : 13,
+                          height: 1.15,
+                          fontWeight:
+                              isSelected ? FontWeight.w700 : FontWeight.w500,
+                          color: dateColor,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        isToday ? '오늘 · $weekdayLabel' : weekdayLabel,
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTypography.caption.copyWith(
+                          fontSize: 10.5,
+                          height: 1.15,
+                          color: subColor,
+                          fontWeight:
+                              isToday ? FontWeight.w600 : FontWeight.w500,
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    isToday ? '오늘 · $weekdayLabel' : weekdayLabel,
-                    maxLines: 1,
-                    softWrap: false,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTypography.caption.copyWith(
-                      fontSize: 10.5,
-                      height: 1.15,
-                      color: isToday
-                          ? AppColors.textPrimary
-                          : AppColors.textMuted,
-                      fontWeight:
-                          isToday ? FontWeight.w600 : FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            SizedBox(width: dateToBarGap),
-
-            // 오른쪽 가로 칼로리 막대 + 수치
-            Expanded(
-              child: Container(
-                height: 26,
-                decoration: BoxDecoration(
-                  color: isSelected
-                      ? AppColors.surfaceSubtle.withValues(alpha: 0.7)
-                      : AppColors.surfaceElevated.withValues(alpha: 0.65),
-                  borderRadius: BorderRadius.circular(AppSpacing.bentoInnerRadius),
                 ),
-                clipBehavior: Clip.antiAlias,
-                child: Stack(
-                  children: [
-                    if (hasMeals && widthFactor > 0)
-                      Positioned.fill(
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: FractionallySizedBox(
-                            widthFactor: widthFactor,
-                            heightFactor: 1.0,
-                            child: AnimatedContainer(
-                              key: Key('calendar_bar_fill_${summary.date}'),
-                              duration: AppMotion.fast,
-                              curve: AppMotion.standardCurve,
-                              decoration: BoxDecoration(
-                                color: barColor.withValues(
-                                  alpha: isSelected ? 0.92 : 0.72,
-                                ),
-                                borderRadius: BorderRadius.circular(
-                                  AppSpacing.bentoInnerRadius,
-                                ),
+                SizedBox(width: dateToBarGap),
+
+                // 오른쪽: 세그먼트 바(빈 날짜는 점선 바) + 선택 시 테두리 드로잉 + 달성률(%)
+                Expanded(
+                  child: TweenAnimationBuilder<double>(
+                    tween: Tween<double>(end: isSelected ? 1.0 : 0.0),
+                    duration: const Duration(milliseconds: 380),
+                    curve: Curves.easeOutCubic,
+                    builder: (context, traceProgress, child) {
+                      return CustomPaint(
+                        foregroundPainter: _BarTraceBorderPainter(
+                          progress: traceProgress,
+                          color: AppColors.primary,
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(2.0),
+                          child: child,
+                        ),
+                      );
+                    },
+                    child: hasBar
+                        ? InsetSegmentedBar(
+                            key: Key('calendar_bar_fill_${summary.date}'),
+                            actual: summary.totalCalories,
+                            range: calRange,
+                            accentColor: AppColors.primary,
+                            status: status,
+                            height: 10.0,
+                          )
+                        : SizedBox(
+                            height: 10.0,
+                            child: CustomPaint(
+                              key: Key('calendar_empty_mark_${summary.date}'),
+                              painter: _DashedBarPlaceholderPainter(
+                                color:
+                                    AppColors.textMuted.withValues(alpha: 0.4),
                               ),
                             ),
                           ),
-                        ),
-                      ),
-                    Positioned.fill(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        child: Align(
-                          alignment: Alignment.centerRight,
-                          child: Text(
-                            hasMeals
-                                ? NutrientFormatter.formatComma(
-                                    summary.totalCalories.round(),
-                                  )
-                                : '-',
-                            style: AppTypography.caption.copyWith(
-                              fontSize: 11,
-                              fontWeight: isSelected
-                                  ? FontWeight.w700
-                                  : FontWeight.w500,
-                              color: hasMeals
-                                  ? AppColors.textPrimary
-                                  : AppColors.textMuted,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
-                            ),
-                          ),
-                        ),
+                  ),
+                ),
+                SizedBox(width: barToPercentGap),
+                SizedBox(
+                  width: percentColumnWidth,
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      hasBar ? '$percent%' : '-',
+                      key: hasBar
+                          ? Key('calendar_percent_${summary.date}')
+                          : null,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: AppTypography.caption.copyWith(
+                        fontSize: 11,
+                        fontWeight: hasBar
+                            ? (isSelected ? FontWeight.w700 : FontWeight.w600)
+                            : FontWeight.w500,
+                        color: hasBar
+                            ? percentColor
+                            : AppColors.textMuted.withValues(alpha: 0.5),
+                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
-                  ],
+                  ),
                 ),
-              ),
+              ],
             ),
-          ],
-        ),
-      ),
-    );
+          ),
+        );
   }
 }
 
-class _DashedVerticalLinePainter extends CustomPainter {
-  const _DashedVerticalLinePainter({required this.color});
+class _DashedBarPlaceholderPainter extends CustomPainter {
+  const _DashedBarPlaceholderPainter({required this.color});
 
   final Color color;
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (size.width <= 1.0 || size.height <= 1.0) return;
+    final rect = Rect.fromLTWH(0.5, 0.5, size.width - 1.0, size.height - 1.0);
+    final rrect = RRect.fromRectAndRadius(
+      rect,
+      Radius.circular(rect.height / 2),
+    );
+    final path = Path()..addRRect(rrect);
     final paint = Paint()
       ..color = color
-      ..strokeWidth = size.width
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0
       ..strokeCap = StrokeCap.round;
 
-    const dashHeight = 4.0;
-    const dashGap = 4.0;
-    final x = size.width / 2;
-    double y = 0;
-    while (y < size.height) {
-      final endY = (y + dashHeight).clamp(0.0, size.height);
-      canvas.drawLine(Offset(x, y), Offset(x, endY), paint);
-      y += dashHeight + dashGap;
+    const dashLength = 4.0;
+    const gapLength = 3.5;
+    for (final metric in path.computeMetrics()) {
+      var distance = 0.0;
+      while (distance < metric.length) {
+        final end = math.min(distance + dashLength, metric.length);
+        canvas.drawPath(metric.extractPath(distance, end), paint);
+        distance += dashLength + gapLength;
+      }
     }
   }
 
   @override
-  bool shouldRepaint(covariant _DashedVerticalLinePainter oldDelegate) {
+  bool shouldRepaint(covariant _DashedBarPlaceholderPainter oldDelegate) {
     return oldDelegate.color != color;
+  }
+}
+
+class _BarTraceBorderPainter extends CustomPainter {
+  const _BarTraceBorderPainter({
+    required this.progress,
+    required this.color,
+  });
+
+  final double progress;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (progress <= 0.001 || size.width <= 1.0 || size.height <= 1.0) return;
+    final clamped = progress.clamp(0.0, 1.0);
+    final rect = Rect.fromLTWH(0.5, 0.5, size.width - 1.0, size.height - 1.0);
+    final rrect = RRect.fromRectAndRadius(
+      rect,
+      Radius.circular(rect.height / 2),
+    );
+    final path = Path()..addRRect(rrect);
+    final paint = Paint()
+      ..color = color.withValues(alpha: (clamped * 4.0).clamp(0.0, 1.0))
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.85
+      ..strokeCap = StrokeCap.round;
+
+    for (final metric in path.computeMetrics()) {
+      canvas.drawPath(metric.extractPath(0.0, metric.length * clamped), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _BarTraceBorderPainter oldDelegate) {
+    return oldDelegate.progress != progress || oldDelegate.color != color;
   }
 }

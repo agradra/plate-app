@@ -1,8 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:plate_app/components/common/sliding_number.dart';
 import 'package:plate_app/components/common/spring_dropdown.dart';
 import 'package:plate_app/components/diet/diet_progress_header.dart';
-import 'package:plate_app/components/settings/macro_ratio_bar.dart';
 import 'package:plate_app/components/settings/target_calories_card.dart';
 import 'package:plate_app/models/diet_settings.dart';
 import 'package:plate_app/models/nutrient_type.dart';
@@ -14,87 +14,20 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('DietSettings.fromJson은 합계가 100이 아닌 탄단지 비율을 자동 정규화한다', () {
+  test('DietSettings.fromJson은 비정상 최소/최대 범위를 자동 정규화한다', () {
     final normalized = DietSettings.fromJson({
-      'carbsPercent': 60,
-      'proteinPercent': 60,
-      'fatPercent': 60,
+      'minCalories': 3000,
+      'maxCalories': 2000,
     });
-    expect(
-      normalized.carbsPercent +
-          normalized.proteinPercent +
-          normalized.fatPercent,
-      100,
-    );
+    expect(normalized.maxCalories, 2000);
+    expect(normalized.minCalories, lessThanOrEqualTo(normalized.maxCalories));
 
-    final zeroFallback = DietSettings.fromJson({
-      'carbsPercent': 0,
-      'proteinPercent': 0,
-      'fatPercent': 0,
+    final clamped = DietSettings.fromJson({
+      'minCalories': -50,
+      'maxCalories': 999999,
     });
-    expect(zeroFallback.carbsPercent, 50);
-    expect(zeroFallback.proteinPercent, 33);
-    expect(zeroFallback.fatPercent, 17);
-  });
-
-  testWidgets('MacroRatioBar는 극단 비율(지방 96%)에서도 드래그 시 크래시 없이 동작한다',
-      (tester) async {
-    var settings = DietSettings(
-      carbsPercent: 2,
-      proteinPercent: 2,
-      fatPercent: 96,
-    );
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: StatefulBuilder(
-            builder: (context, setState) {
-              return Padding(
-                padding: const EdgeInsets.all(16),
-                child: MacroRatioBar(
-                  settings: settings,
-                  onChangeMacroRatios: ({
-                    required int carbs,
-                    required int protein,
-                    required int fat,
-                  }) {
-                    setState(() {
-                      settings = settings.copyWith(
-                        carbsPercent: carbs,
-                        proteinPercent: protein,
-                        fatPercent: fat,
-                      );
-                    });
-                  },
-                  onResetMacroRatios: () {},
-                  onChangeSugarRatio: (_) {},
-                  onChangeFatSubRatios: ({int? saturated, int? trans}) {},
-                ),
-              );
-            },
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    // 핸들 2를 먼저 오른쪽으로 이동한 뒤 핸들 1 드래그 -> ArgumentError 없이 정상 동작
-    await tester.drag(
-      find.byKey(const Key('macro_handle_protein_fat')),
-      const Offset(120, 0),
-    );
-    await tester.pumpAndSettle();
-    await tester.drag(
-      find.byKey(const Key('macro_handle_carbs_protein')),
-      const Offset(40, 0),
-    );
-    await tester.pumpAndSettle();
-
-    expect(
-      settings.carbsPercent + settings.proteinPercent + settings.fatPercent,
-      100,
-    );
+    expect(clamped.minCalories, 0);
+    expect(clamped.maxCalories, DietSettings.maxCaloriesLimit);
   });
 
   testWidgets('TargetCaloriesCard는 입력창 포커스 중에도 +100/-100 버튼이 즉시 숫자를 갱신한다',
@@ -116,35 +49,53 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // 입력창에 포커스 부여
-    await tester.tap(find.byKey(const Key('target_calories_input')));
+    // 최대 칼로리 입력창에 포커스 부여
+    await tester.tap(find.byKey(const Key('target_calories_max_input')));
     await tester.pumpAndSettle();
 
     await tester.tap(find.byKey(const Key('calories_plus_100')));
     await tester.pumpAndSettle();
 
     final field = tester.widget<TextField>(
-      find.byKey(const Key('target_calories_input')),
+      find.byKey(const Key('target_calories_max_input')),
     );
-    expect(controller.settings.targetCalories, 2100);
-    expect(field.controller?.text, '2100');
+    expect(controller.settings.maxCalories, 2200);
+    expect(field.controller?.text, '2200');
+
+    // 중간 키입력('2') 중에는 minCalories/매크로 min이 파괴되지 않고 제출 시 커밋됨
+    final beforeMin = controller.settings.minCalories;
+    final beforeFatMin = controller.settings.rangeFor(NutrientType.fat).min;
+    await tester.enterText(
+      find.byKey(const Key('target_calories_max_input')),
+      '2',
+    );
+    await tester.pump();
+    expect(controller.settings.minCalories, beforeMin);
+    expect(controller.settings.rangeFor(NutrientType.fat).min, beforeFatMin);
+
+    await tester.enterText(
+      find.byKey(const Key('target_calories_max_input')),
+      '2400',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(controller.settings.maxCalories, 2400);
   });
 
-  testWidgets('DietProgressHeader는 허용·경고 오차율 구간에 따라 warning/danger 색상을 표시한다',
+  testWidgets('DietProgressHeader는 최소/최대 범위 초과 시 danger 색상을 표시한다',
       (tester) async {
     final settings = DietSettings(
-      targetCalories: 2000,
-      tolerancePercent: 5,
-      warningPercent: 10,
+      minCalories: 1900,
+      maxCalories: 2100,
     );
 
-    // 2,150 kcal (+7.5% -> warning 구간)
+    // 2,000 kcal (범위 내 -> textPrimary)
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: DietProgressHeader(
             settings: settings,
-            totalCalories: 2150,
+            totalCalories: 2000,
             nutrientTotals: const <NutrientType, double>{},
             scrollOffset: 0,
           ),
@@ -153,17 +104,22 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final warningText = tester.widget<Text>(find.text('2,150'));
-    expect(warningText.style?.color, AppColors.warning);
+    final inRangeWidget = tester.widget<SlidingNumber>(
+      find.byKey(const Key('diet_progress_calorie_value')),
+    );
+    expect(inRangeWidget.value, 2000);
+    expect(inRangeWidget.style?.color, AppColors.textPrimary);
 
-    // 2,300 kcal (+15% -> fail/danger 구간)
+    // 2,300 kcal (최대 초과 -> 칼로리 바 위 텍스트는 가독성 위해 textPrimary, 초과 영양소 라벨은 danger)
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: DietProgressHeader(
             settings: settings,
             totalCalories: 2300,
-            nutrientTotals: const <NutrientType, double>{},
+            nutrientTotals: const <NutrientType, double>{
+              NutrientType.carbs: 350,
+            },
             scrollOffset: 0,
           ),
         ),
@@ -171,8 +127,19 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final dangerText = tester.widget<Text>(find.text('2,300'));
-    expect(dangerText.style?.color, AppColors.danger);
+    final dangerWidget = tester.widget<SlidingNumber>(
+      find.byKey(const Key('diet_progress_calorie_value')),
+    );
+    expect(dangerWidget.value, 2300);
+    expect(dangerWidget.style?.color, AppColors.textPrimary);
+
+    final carbsLabel = tester.widget<Text>(
+      find.descendant(
+        of: find.byKey(const Key('diet_progress_header')),
+        matching: find.text('탄수화물'),
+      ),
+    );
+    expect(carbsLabel.style?.color, AppColors.danger);
   });
 
   testWidgets('SpringDropdown은 메뉴 열기·항목 선택·외부 탭 닫기를 정상 처리한다',

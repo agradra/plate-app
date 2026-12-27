@@ -1,4 +1,4 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
 import '../models/ai_meal_models.dart';
 import '../services/app_logger.dart';
 import '../services/app_services.dart';
@@ -11,16 +11,19 @@ class GeminiSettingsController extends ChangeNotifier with SafeChangeNotifier {
   GeminiSettingsController({
     PreferencesService? preferences,
     GeminiService? geminiService,
+    GeminiModelCatalog? modelCatalog,
   })  : _preferences = preferences ??
             (AppServices.isInitialized
                 ? AppServices.instance.preferences
                 : null),
-        _geminiService = geminiService ?? const GeminiService() {
+        _geminiService = geminiService ?? const GeminiService(),
+        _modelCatalog = modelCatalog ??
+            (AppServices.isInitialized
+                ? AppServices.instance.geminiModelCatalog
+                : GeminiModelCatalog.fallback) {
     _apiKey = _preferences?.getString(PreferenceKeys.geminiApiKey) ?? '';
     final savedModel = _preferences?.getString(PreferenceKeys.geminiModel);
-    _model = (savedModel != null && savedModel.trim().isNotEmpty)
-        ? savedModel
-        : defaultModel;
+    _model = _modelCatalog.resolveModelId(savedModel);
     final savedMode = _preferences?.getString(PreferenceKeys.aiEstimationMode);
     _estimationMode = AiEstimationMode.values.firstWhere(
       (m) => m.name == savedMode,
@@ -30,17 +33,19 @@ class GeminiSettingsController extends ChangeNotifier with SafeChangeNotifier {
     _thinkingId = (savedThinking != null && savedThinking.trim().isNotEmpty)
         ? savedThinking.trim()
         : null;
+    _webSearchEnabled =
+        _preferences?.getBool(PreferenceKeys.aiWebSearchEnabled) ?? false;
   }
-
-  static const String defaultModel = 'gemini-3.1-flash-lite';
 
   final PreferencesService? _preferences;
   final GeminiService _geminiService;
+  final GeminiModelCatalog _modelCatalog;
 
   late String _apiKey;
   late String _model;
   late AiEstimationMode _estimationMode;
   String? _thinkingId;
+  late bool _webSearchEnabled;
   GeminiTestStatus _testStatus = GeminiTestStatus.idle;
   String? _statusMessage;
   bool? _apiThinkingSupported;
@@ -52,11 +57,28 @@ class GeminiSettingsController extends ChangeNotifier with SafeChangeNotifier {
   String? get statusMessage => _statusMessage;
   bool get isTesting => _testStatus == GeminiTestStatus.testing;
   GeminiService get service => _geminiService;
-  GeminiThinkingProfile get thinkingProfile => GeminiThinkingProfile.forModel(
-        _model,
-        apiThinkingSupported: _apiThinkingSupported,
+  List<GeminiModelSpec> get availableModels => _modelCatalog.models;
+  GeminiThinkingProfile get thinkingProfile {
+    if (_apiThinkingSupported == false) {
+      return const GeminiThinkingProfile(
+        type: GeminiThinkingParameterType.none,
+        options: [],
+        defaultOptionId: '',
       );
+    }
+    final spec = _modelCatalog.findById(_model);
+    if (spec != null) {
+      return spec.thinkingProfile;
+    }
+    return GeminiThinkingProfile.forModel(
+      _model,
+      apiThinkingSupported: _apiThinkingSupported,
+    );
+  }
   AiEstimationMode get estimationMode => _estimationMode;
+  bool get webSearchEnabled => _webSearchEnabled;
+  bool get supportsWebSearch =>
+      _modelCatalog.findById(_model)?.supportsWebSearch ?? true;
 
   /// 현재 모델의 생각 깊이 프로필에 맞는 선택 옵션 ID (미저장/미지원 시 모델 기본값)
   String? get selectedThinkingId {
@@ -136,6 +158,43 @@ class GeminiSettingsController extends ChangeNotifier with SafeChangeNotifier {
     _thinkingId = next;
     safeNotify();
     await _preferences?.setString(PreferenceKeys.aiThinkingId, next);
+  }
+
+  Future<void> setWebSearchEnabled(bool enabled) async {
+    if (_webSearchEnabled == enabled) return;
+    _webSearchEnabled = enabled;
+    safeNotify();
+    await _preferences?.setBool(PreferenceKeys.aiWebSearchEnabled, enabled);
+  }
+
+  /// 현재 AI 설정이 모두 기본값인지 여부
+  bool get isDefault =>
+      _apiKey.isEmpty &&
+      _model == _modelCatalog.resolveModelId(null) &&
+      _estimationMode == AiEstimationMode.estimate &&
+      _thinkingId == null &&
+      !_webSearchEnabled;
+
+  /// Gemini API 키 · 모델 · 추정 모드 · 생각 깊이 · 웹 검색 설정을 기본값으로 초기화
+  Future<void> resetToDefault() async {
+    _testSeq++;
+    _apiKey = '';
+    _model = _modelCatalog.resolveModelId(null);
+    _estimationMode = AiEstimationMode.estimate;
+    _thinkingId = null;
+    _webSearchEnabled = false;
+    _testStatus = GeminiTestStatus.idle;
+    _statusMessage = null;
+    _apiThinkingSupported = null;
+    safeNotify();
+    await _preferences?.setString(PreferenceKeys.geminiApiKey, '');
+    await _preferences?.setString(PreferenceKeys.geminiModel, _model);
+    await _preferences?.setString(
+      PreferenceKeys.aiEstimationMode,
+      _estimationMode.name,
+    );
+    await _preferences?.setString(PreferenceKeys.aiThinkingId, '');
+    await _preferences?.setBool(PreferenceKeys.aiWebSearchEnabled, false);
   }
 
   Future<GeminiTestResult> testConnection() async {

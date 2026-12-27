@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../components/common/icons/bookmark_icon.dart';
@@ -20,6 +22,7 @@ import '../components/diet/meal_entry_card.dart';
 import '../models/favorite_meal.dart';
 import '../models/meal_entry.dart';
 import '../models/meal_nutrition.dart';
+import '../services/app_logger.dart';
 import '../state/diet_log_controller.dart';
 import '../state/diet_settings_controller.dart';
 import '../state/favorite_meal_controller.dart';
@@ -49,14 +52,34 @@ class DietTab extends StatefulWidget {
 }
 
 class _DietTabState extends State<DietTab> {
+  static const List<BoxShadow> _floatingButtonShadow = [
+    BoxShadow(
+      color: Color(0x6B000000),
+      blurRadius: 12,
+      spreadRadius: 0.5,
+      offset: Offset(0, 4),
+    ),
+    BoxShadow(
+      color: Color(0x38000000),
+      blurRadius: 4,
+      offset: Offset(0, 1),
+    ),
+  ];
+
   final ScrollController _scrollController = ScrollController();
   final ValueNotifier<double> _collapseProgress = ValueNotifier(0.0);
   double _currentCollapseRange = 1.0;
+  double? _lastCollapseSyncRange;
+  int? _lastCollapseSyncCount;
+  bool _collapseSyncScheduled = false;
   final PencilIconController _pencilIconController = PencilIconController();
   final SparklesIconController _sparklesIconController =
       SparklesIconController();
   final BookmarkIconController _bookmarkIconController =
       BookmarkIconController();
+  final CalendarIconController _calendarIconController =
+      CalendarIconController();
+  Timer? _calendarIconAnimTimer;
 
   late DietSettingsController _settingsController;
   late bool _ownsSettingsController;
@@ -66,6 +89,8 @@ class _DietTabState extends State<DietTab> {
   late bool _ownsLogController;
   late FavoriteMealController _favoriteController;
   late bool _ownsFavoriteController;
+  late Listenable _dietDataListenable;
+  bool _isListeningSettingsForOwnedLog = false;
 
   @override
   void initState() {
@@ -90,11 +115,38 @@ class _DietTabState extends State<DietTab> {
     }
   }
 
-  void _scheduleCollapseSync() {
+  void _scheduleCollapseSync(double collapseRange, int entryCount) {
+    if (_lastCollapseSyncRange == collapseRange &&
+        _lastCollapseSyncCount == entryCount) {
+      return;
+    }
+    _lastCollapseSyncRange = collapseRange;
+    _lastCollapseSyncCount = entryCount;
+    if (_collapseSyncScheduled) return;
+    _collapseSyncScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _collapseSyncScheduled = false;
       if (!mounted) return;
       _handleScroll();
     });
+  }
+
+  void _rebuildDataListenable() {
+    _dietDataListenable = Listenable.merge([
+      _logController,
+      _settingsController,
+    ]);
+  }
+
+  void _syncSettingsListenerForOwnedLog() {
+    final shouldListen = _ownsLogController;
+    if (shouldListen && !_isListeningSettingsForOwnedLog) {
+      _settingsController.addListener(_handleSettingsChanged);
+      _isListeningSettingsForOwnedLog = true;
+    } else if (!shouldListen && _isListeningSettingsForOwnedLog) {
+      _settingsController.removeListener(_handleSettingsChanged);
+      _isListeningSettingsForOwnedLog = false;
+    }
   }
 
   void _initControllers() {
@@ -120,24 +172,25 @@ class _DietTabState extends State<DietTab> {
     _favoriteController =
         widget.favoriteController ?? (FavoriteMealController()..load());
 
-    if (_ownsSettingsController) {
-      _settingsController.addListener(_handleSettingsChanged);
-    }
+    _syncSettingsListenerForOwnedLog();
+    _rebuildDataListenable();
   }
 
   @override
   void didUpdateWidget(covariant DietTab oldWidget) {
     super.didUpdateWidget(oldWidget);
+    var listenableChanged = false;
     if (oldWidget.settingsController != widget.settingsController) {
-      if (_ownsSettingsController) {
+      if (_isListeningSettingsForOwnedLog) {
         _settingsController.removeListener(_handleSettingsChanged);
+        _isListeningSettingsForOwnedLog = false;
+      }
+      if (_ownsSettingsController) {
         _settingsController.dispose();
       }
       _ownsSettingsController = widget.settingsController == null;
       _settingsController = widget.settingsController ?? DietSettingsController();
-      if (_ownsSettingsController) {
-        _settingsController.addListener(_handleSettingsChanged);
-      }
+      listenableChanged = true;
     }
     if (oldWidget.logController != widget.logController) {
       if (_ownsLogController) _logController.dispose();
@@ -152,6 +205,7 @@ class _DietTabState extends State<DietTab> {
           initialSettings: settings,
         )..loadDate(today, settings);
       }
+      listenableChanged = true;
     }
     if (oldWidget.favoriteController != widget.favoriteController) {
       if (_ownsFavoriteController) _favoriteController.dispose();
@@ -165,19 +219,26 @@ class _DietTabState extends State<DietTab> {
       _geminiSettingsController =
           widget.geminiSettingsController ?? GeminiSettingsController();
     }
+    _syncSettingsListenerForOwnedLog();
+    if (listenableChanged) {
+      _rebuildDataListenable();
+    }
   }
 
   void _handleSettingsChanged() {
+    if (_settingsController.isBulkReplacing) return;
     _logController.syncLiveSettings(_settingsController.settings);
   }
 
   @override
   void dispose() {
+    _calendarIconAnimTimer?.cancel();
     _scrollController.removeListener(_handleScroll);
     _scrollController.dispose();
     _collapseProgress.dispose();
-    if (_ownsSettingsController) {
+    if (_isListeningSettingsForOwnedLog) {
       _settingsController.removeListener(_handleSettingsChanged);
+      _isListeningSettingsForOwnedLog = false;
     }
     if (_ownsLogController) _logController.dispose();
     if (_ownsFavoriteController) _favoriteController.dispose();
@@ -206,6 +267,23 @@ class _DietTabState extends State<DietTab> {
     );
   }
 
+  Future<bool> _addMealToToday({
+    required String name,
+    required MealNutrition nutrition,
+    String? memo,
+  }) async {
+    final currentSettings = _settingsController.settings;
+    final todayStr = currentSettings.resolveLogicalDate(DateTime.now());
+    final isPastDate = _logController.selectedDate != todayStr;
+    await _logController.addMealToToday(
+      name: name,
+      nutrition: nutrition,
+      memo: memo,
+      currentSettings: currentSettings,
+    );
+    return isPastDate;
+  }
+
   Future<FavoriteMeal?> _addFavoriteFromNutrition({
     required String name,
     required MealNutrition nutrition,
@@ -220,28 +298,94 @@ class _DietTabState extends State<DietTab> {
     );
   }
 
-  void _openDirectEntryPopup() {
+  static const String _duplicateFavoriteMessage = '이미 동일한 음식이 즐겨찾기에 있습니다';
+
+  bool _checkDuplicateFavorite(
+    String name,
+    MealNutrition nutrition, {
+    String? excludeId,
+  }) {
+    if (_favoriteController.hasDuplicateFavorite(
+      name: name,
+      nutrition: nutrition,
+      excludeId: excludeId,
+    )) {
+      PlateToast.warning(_duplicateFavoriteMessage);
+      return true;
+    }
+    return false;
+  }
+
+  void _openMealFormPopup({
+    required String title,
+    double heightFactor = 1.0,
+    MealDraft? initialValue,
+    String submitLabel = '저장하기',
+    bool Function(MealDraft draft)? onBeforeSubmit,
+    required Future<void> Function(MealDraft draft) onSubmit,
+  }) {
     final currentSettings = _settingsController.settings;
     PlatePopupScope.of(context).open(
       PlatePopupRequest(
-        heightFactor: 1.0,
-        title: '식단 직접 입력',
+        heightFactor: heightFactor,
+        title: title,
         builder: (_, close) {
           return DirectMealEntryPopup(
             settings: currentSettings,
+            initialValue: initialValue,
+            submitLabel: submitLabel,
+            onBeforeSubmit: onBeforeSubmit,
             onClose: close,
-            onSubmit: (draft) async {
-              await _addMealFromNutrition(
-                name: draft.name,
-                nutrition: draft.nutrition,
-                memo: draft.memo,
-              );
-              PlateToast.success('${draft.name} 추가됨');
-            },
+            onSubmit: onSubmit,
           );
         },
       ),
     );
+  }
+
+  void _openDirectEntryPopup() {
+    _openMealFormPopup(
+      title: '직접 입력',
+      onSubmit: (draft) async {
+        await _addMealFromNutrition(
+          name: draft.name,
+          nutrition: draft.nutrition,
+          memo: draft.memo,
+        );
+        PlateToast.success('${draft.name} 추가됨');
+      },
+    );
+  }
+
+  Future<void> _addFavoriteWithToast({
+    required String name,
+    required MealNutrition nutrition,
+    String? memo,
+    String? folderId,
+    VoidCallback? beforeToast,
+  }) async {
+    if (_favoriteController.hasDuplicateFavorite(
+      name: name,
+      nutrition: nutrition,
+    )) {
+      beforeToast?.call();
+      PlateToast.warning(_duplicateFavoriteMessage);
+      return;
+    }
+    final added = await _addFavoriteFromNutrition(
+      name: name,
+      nutrition: nutrition,
+      memo: memo,
+      folderId: folderId,
+    );
+    beforeToast?.call();
+    if (added == null) {
+      PlateToast.warning(
+        '즐겨찾기는 최대 ${FavoriteMealController.maxFavorites}개까지 저장할 수 있습니다',
+      );
+      return;
+    }
+    PlateToast.success('즐겨찾기에 추가했습니다');
   }
 
   void _openFavoritesPopup() {
@@ -273,97 +417,66 @@ class _DietTabState extends State<DietTab> {
   }
 
   void _openEditFavoritePopup(FavoriteMeal fav) {
-    final currentSettings = _settingsController.settings;
-    PlatePopupScope.of(context).open(
-      PlatePopupRequest(
-        heightFactor: 1.0,
-        title: '즐겨찾기 수정',
-        builder: (_, close) {
-          return DirectMealEntryPopup(
-            settings: currentSettings,
-            initialValue: MealFormInitialValue(
-              name: fav.name,
-              nutrition: fav.nutrition,
-              memo: fav.memo,
-            ),
-            submitLabel: '수정 완료',
-            onClose: close,
-            onSubmit: (draft) async {
-              await _favoriteController.updateFavorite(
-                id: fav.id,
-                name: draft.name,
-                nutrition: draft.nutrition,
-                memo: draft.memo,
-              );
-              PlateToast.success('${draft.name} 수정됨');
-            },
-          );
-        },
+    _openMealFormPopup(
+      title: '즐겨찾기 수정',
+      initialValue: MealDraft(
+        name: fav.name,
+        nutrition: fav.nutrition,
+        memo: fav.memo,
       ),
+      submitLabel: '수정 완료',
+      onBeforeSubmit: (draft) => !_checkDuplicateFavorite(
+        draft.name,
+        draft.nutrition,
+        excludeId: fav.id,
+      ),
+      onSubmit: (draft) async {
+        final updated = await _favoriteController.updateFavorite(
+          id: fav.id,
+          name: draft.name,
+          nutrition: draft.nutrition,
+          memo: draft.memo,
+        );
+        if (updated == null) return;
+        PlateToast.success('${draft.name} 수정됨');
+      },
     );
   }
 
   void _openAddFavoritePopup({String? folderId}) {
-    final currentSettings = _settingsController.settings;
-    PlatePopupScope.of(context).open(
-      PlatePopupRequest(
-        heightFactor: 0.85,
-        title: '즐겨찾기 추가',
-        builder: (_, close) {
-          return DirectMealEntryPopup(
-            settings: currentSettings,
-            submitLabel: '즐겨찾기 저장',
-            onClose: close,
-            onSubmit: (draft) async {
-              final added = await _addFavoriteFromNutrition(
-                name: draft.name,
-                nutrition: draft.nutrition,
-                memo: draft.memo,
-                folderId: folderId,
-              );
-              if (added == null) {
-                PlateToast.warning(
-                  '즐겨찾기는 최대 ${FavoriteMealController.maxFavorites}개까지 저장할 수 있습니다',
-                );
-                return;
-              }
-              PlateToast.success('즐겨찾기에 추가했습니다');
-            },
-          );
-        },
+    _openMealFormPopup(
+      heightFactor: 0.85,
+      title: '즐겨찾기 추가',
+      submitLabel: '즐겨찾기 저장',
+      onBeforeSubmit: (draft) =>
+          !_checkDuplicateFavorite(draft.name, draft.nutrition),
+      onSubmit: (draft) => _addFavoriteWithToast(
+        name: draft.name,
+        nutrition: draft.nutrition,
+        memo: draft.memo,
+        folderId: folderId,
       ),
     );
   }
 
   void _openEditMealPopup(MealEntry entry) {
-    final currentSettings = _settingsController.settings;
-    PlatePopupScope.of(context).open(
-      PlatePopupRequest(
-        heightFactor: 1.0,
-        title: '식단 편집',
-        builder: (_, close) {
-          return DirectMealEntryPopup(
-            settings: currentSettings,
-            initialValue: MealFormInitialValue(
-              name: entry.name,
-              nutrition: entry.nutrition,
-              memo: entry.memo,
-            ),
-            submitLabel: '수정 완료',
-            onClose: close,
-            onSubmit: (draft) async {
-              await _logController.updateMeal(
-                id: entry.id,
-                name: draft.name,
-                nutrition: draft.nutrition,
-                memo: draft.memo,
-                currentSettings: _settingsController.settings,
-              );
-              PlateToast.success('${draft.name} 수정됨');
-            },
-          );
-        },
+    _openMealFormPopup(
+      title: '음식 편집',
+      initialValue: MealDraft(
+        name: entry.name,
+        nutrition: entry.nutrition,
+        memo: entry.memo,
       ),
+      submitLabel: '수정 완료',
+      onSubmit: (draft) async {
+        await _logController.updateMeal(
+          id: entry.id,
+          name: draft.name,
+          nutrition: draft.nutrition,
+          memo: draft.memo,
+        );
+        PlateToast.success('${draft.name} 수정됨');
+      },
     );
   }
 
@@ -382,34 +495,32 @@ class _DietTabState extends State<DietTab> {
               close();
               _openEditMealPopup(entry);
             },
-            onDelete: () {
-              _logController.deleteMeal(entry.id);
+            onDelete: () async {
               close();
-              PlateToast.show('${entry.name} 삭제됨');
-            },
-            onAddToFavorites: () async {
-              final added = await _addFavoriteFromNutrition(
-                name: entry.name,
-                nutrition: entry.nutrition,
-                memo: entry.memo,
-              );
-              close();
-              if (added == null) {
-                PlateToast.warning(
-                  '즐겨찾기는 최대 ${FavoriteMealController.maxFavorites}개까지 저장할 수 있습니다',
-                );
-                return;
+              try {
+                await _logController.deleteMeal(entry.id);
+                PlateToast.show('${entry.name} 삭제됨');
+              } catch (e) {
+                AppLogger.error('식단 삭제 오류: $e');
+                PlateToast.error('식단을 삭제하지 못했습니다');
               }
-              PlateToast.success('즐겨찾기에 추가했습니다');
             },
+            onAddToFavorites: () => _addFavoriteWithToast(
+              name: entry.name,
+              nutrition: entry.nutrition,
+              memo: entry.memo,
+              beforeToast: close,
+            ),
             onAddToDiet: () async {
-              await _addMealFromNutrition(
+              final isPastDate = await _addMealToToday(
                 name: entry.name,
                 nutrition: entry.nutrition,
                 memo: entry.memo,
               );
               close();
-              PlateToast.success('${entry.name} 추가됨');
+              PlateToast.success(
+                isPastDate ? '${entry.name} 오늘 식단에 추가됨' : '${entry.name} 추가됨',
+              );
             },
           );
         },
@@ -435,11 +546,21 @@ class _DietTabState extends State<DietTab> {
     return '$y.$m.$d';
   }
 
+  void _scheduleCalendarIconAnimation() {
+    _calendarIconAnimTimer?.cancel();
+    _calendarIconAnimTimer = Timer(const Duration(milliseconds: 80), () {
+      if (!mounted) return;
+      _calendarIconController.startAnimation();
+    });
+  }
+
   void _openCalendarSidebar() {
+    _calendarIconAnimTimer?.cancel();
     PlateSidePopupScope.of(context).open(
       PlateSidePopupRequest(
-        title: '식단 달력',
+        title: '식단 기록',
         widthFactor: 0.78,
+        onClosed: _scheduleCalendarIconAnimation,
         builder: (_, _) {
           return DietCalendarSidebar(
             logController: _logController,
@@ -455,7 +576,7 @@ class _DietTabState extends State<DietTab> {
     PlatePopupScope.of(context).open(
       PlatePopupRequest(
         heightFactor: 1.0,
-        title: 'AI 식단 분석',
+        title: 'AI 음식 분석',
         builder: (_, close) {
           return AiMealAnalysisPopup(
             geminiController: _geminiSettingsController,
@@ -466,22 +587,7 @@ class _DietTabState extends State<DietTab> {
                 for (final food in foods)
                   (
                     name: food.name,
-                    nutrition: MealNutrition(
-                      calories: food.calories ??
-                          MealNutrition.computeMacroCalories(
-                            carbs: food.carbs ?? 0,
-                            protein: food.protein ?? 0,
-                            fat: food.fat ?? 0,
-                          ),
-                      carbs: food.carbs ?? 0,
-                      sugar: food.sugar ?? 0,
-                      protein: food.protein ?? 0,
-                      fat: food.fat ?? 0,
-                      saturatedFat: food.saturatedFat ?? 0,
-                      transFat: food.transFat ?? 0,
-                      sodium: food.sodium ?? 0,
-                      cholesterol: food.cholesterol ?? 0,
-                    ),
+                    nutrition: food.toNutrition(),
                     memo: food.memo,
                   ),
               ];
@@ -489,7 +595,7 @@ class _DietTabState extends State<DietTab> {
                 items: items,
                 currentSettings: _settingsController.settings,
               );
-              PlateToast.success('${foods.length}개 식단이 저장되었습니다');
+              PlateToast.success('${foods.length}건 저장되었습니다');
             },
           );
         },
@@ -502,19 +608,22 @@ class _DietTabState extends State<DietTab> {
     return Stack(
       children: [
         ListenableBuilder(
-          listenable: Listenable.merge([_logController, _settingsController]),
+          listenable: _dietDataListenable,
           builder: (context, _) {
             final entries = _logController.entries;
-            // 날짜 스냅샷의 목표·비율은 보존하되 표시 영양소 모드는 항상 현재 설정을 반영
+            final totalCalories = _logController.totalCalories;
+            final nutrientTotals = _logController.nutrientTotals;
+            // 날짜 스냅샷의 목표 범위는 보존하되 표시 영양소 모드는 항상 현재 설정을 반영
             final activeSettings = _logController.activeSettings.copyWith(
               enabledNutrients: _settingsController.settings.enabledNutrients,
             );
-            _currentCollapseRange =
+            final collapseRange =
                 DietProgressHeader.collapseRangeFor(activeSettings);
+            _currentCollapseRange = collapseRange;
             final listTopPadding =
                 DietProgressHeader.maxHeightFor(activeSettings) +
                     DietProgressHeader.fadeMaskHeight;
-            _scheduleCollapseSync();
+            _scheduleCollapseSync(collapseRange, entries.length);
 
             return Stack(
               children: [
@@ -539,7 +648,7 @@ class _DietTabState extends State<DietTab> {
                         strokeWidth: 1.75,
                         color: AppColors.borderStrong,
                       ),
-                      message: '기록된 식단이 없습니다',
+                      message: '아직 기록이 없습니다',
                     ),
                   )
                 else
@@ -551,9 +660,6 @@ class _DietTabState extends State<DietTab> {
                     child: ListView.separated(
                       key: const Key('diet_scroll_view'),
                       controller: _scrollController,
-                      physics: const BouncingScrollPhysics(
-                        parent: AlwaysScrollableScrollPhysics(),
-                      ),
                       padding: EdgeInsets.fromLTRB(
                         AppSpacing.md,
                         listTopPadding,
@@ -578,16 +684,30 @@ class _DietTabState extends State<DietTab> {
                               _logController.markEntrancePlayed(entry.id),
                           onTap: () => _openMealActionsPopup(entry),
                           onAddToDiet: () async {
-                            await _addMealFromNutrition(
-                              name: entry.name,
-                              nutrition: entry.nutrition,
-                              memo: entry.memo,
-                            );
-                            PlateToast.success('${entry.name} 추가됨');
+                            try {
+                              final isPastDate = await _addMealToToday(
+                                name: entry.name,
+                                nutrition: entry.nutrition,
+                                memo: entry.memo,
+                              );
+                              PlateToast.success(
+                                isPastDate
+                                    ? '${entry.name} 오늘 식단에 추가됨'
+                                    : '${entry.name} 추가됨',
+                              );
+                            } catch (e) {
+                              AppLogger.error('식단 추가 오류: $e');
+                              PlateToast.error('식단을 추가하지 못했습니다');
+                            }
                           },
-                          onDelete: () {
-                            _logController.deleteMeal(entry.id);
-                            PlateToast.show('${entry.name} 삭제됨');
+                          onDelete: () async {
+                            try {
+                              await _logController.deleteMeal(entry.id);
+                              PlateToast.show('${entry.name} 삭제됨');
+                            } catch (e) {
+                              AppLogger.error('식단 삭제 오류: $e');
+                              PlateToast.error('식단을 삭제하지 못했습니다');
+                            }
                           },
                         );
                       },
@@ -599,16 +719,18 @@ class _DietTabState extends State<DietTab> {
                   top: 0,
                   left: 0,
                   right: 0,
-                  child: ValueListenableBuilder<double>(
-                    valueListenable: _collapseProgress,
-                    builder: (context, progress, _) {
-                      return DietProgressHeader(
-                        settings: activeSettings,
-                        totalCalories: _logController.totalCalories,
-                        nutrientTotals: _logController.nutrientTotals,
-                        scrollOffset: progress * _currentCollapseRange,
-                      );
-                    },
+                  child: RepaintBoundary(
+                    child: ValueListenableBuilder<double>(
+                      valueListenable: _collapseProgress,
+                      builder: (context, progress, _) {
+                        return DietProgressHeader(
+                          settings: activeSettings,
+                          totalCalories: totalCalories,
+                          nutrientTotals: nutrientTotals,
+                          scrollOffset: progress * collapseRange,
+                        );
+                      },
+                    ),
                   ),
                 ),
               ],
@@ -623,10 +745,7 @@ class _DietTabState extends State<DietTab> {
           child: SafeArea(
             top: false,
             child: ListenableBuilder(
-              listenable: Listenable.merge([
-                _logController,
-                _settingsController,
-              ]),
+              listenable: _dietDataListenable,
               builder: (context, _) {
                 final dateLabel = _formatCapsuleDate(
                   _logController.selectedDate,
@@ -646,13 +765,15 @@ class _DietTabState extends State<DietTab> {
                         borderRadius: BorderRadius.circular(
                           AppSpacing.radiusFull,
                         ),
+                        boxShadow: _floatingButtonShadow,
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const CalendarIcon(
+                          CalendarIcon(
                             size: 18,
                             color: AppColors.textPrimary,
+                            controller: _calendarIconController,
                           ),
                           const SizedBox(width: AppSpacing.sm),
                           Text(
@@ -689,11 +810,12 @@ class _DietTabState extends State<DietTab> {
                 edgePadding: 18.0,
                 fill: AppColors.surfaceSubtle,
                 iconColor: AppColors.textPrimary,
+                boxShadow: _floatingButtonShadow,
                 onOpenChanged: _handleGooeyOpenChanged,
                 items: [
                   GooeyMenuItem(
                     key: const Key('gooey_action_meal'),
-                    offset: const Offset(0, -76),
+                    offset: const Offset(0, -96),
                     label: '직접 입력',
                     delay: Duration.zero,
                     iconBuilder: (_, color) => PencilIcon(
@@ -705,9 +827,9 @@ class _DietTabState extends State<DietTab> {
                   ),
                   GooeyMenuItem(
                     key: const Key('gooey_action_ai'),
-                    offset: const Offset(-58, -58),
+                    offset: const Offset(-68, -68),
                     label: 'AI 분석',
-                    delay: const Duration(milliseconds: 35),
+                    delay: const Duration(milliseconds: 40),
                     iconBuilder: (_, color) => SparklesIcon(
                       size: 21,
                       color: color,
@@ -717,9 +839,9 @@ class _DietTabState extends State<DietTab> {
                   ),
                   GooeyMenuItem(
                     key: const Key('gooey_action_bookmark'),
-                    offset: const Offset(-76, 0),
+                    offset: const Offset(-96, 0),
                     label: '즐겨찾기',
-                    delay: const Duration(milliseconds: 70),
+                    delay: const Duration(milliseconds: 80),
                     iconBuilder: (_, color) => BookmarkIcon(
                       size: 21,
                       color: color,

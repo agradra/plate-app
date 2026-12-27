@@ -4,6 +4,8 @@
 *.pyc
 *.swp
 .DS_Store
+.env
+.env.*
 .atom/
 .build/
 .buildlog/
@@ -46,3 +48,14 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Local large reference CSV dumps
+assets/data/*.csv
+
+# Android release signing
+*.jks
+*.keystore
+android/key.properties
+
+# me
+_private.txt

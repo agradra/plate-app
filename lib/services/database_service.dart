@@ -7,7 +7,7 @@ import 'app_logger.dart';
 /// 모바일 SQLite(`sqflite`) 데이터베이스 연결, 날짜별 설정 스냅샷 및 식단 기록 관리 서비스
 class DatabaseService {
   static const String dbName = 'plate.db';
-  static const int dbVersion = 5;
+  static const int dbVersion = 7;
 
   Database? _database;
   Future<Database>? _opening;
@@ -36,9 +36,14 @@ class DatabaseService {
     }
   }
 
-  Future<Database> _openDatabase() async {
+  /// 실제 SQLite DB 파일의 절대 경로를 반환합니다.
+  static Future<String> resolveDatabasePath() async {
     final databasesPath = await getDatabasesPath();
-    final dbPath = p.join(databasesPath, dbName);
+    return p.join(databasesPath, dbName);
+  }
+
+  Future<Database> _openDatabase() async {
+    final dbPath = await resolveDatabasePath();
 
     return openDatabase(
       dbPath,
@@ -111,6 +116,9 @@ class DatabaseService {
         created_at INTEGER NOT NULL
       )
     ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_favorite_meals_folder_id ON favorite_meals(folder_id)',
+    );
   }
 
   Future<void> _createFavoriteFoldersTable(Database db) async {
@@ -118,6 +126,7 @@ class DatabaseService {
       CREATE TABLE IF NOT EXISTS favorite_folders (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
+        color TEXT NOT NULL DEFAULT 'white',
         sort_order INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL
       )
@@ -125,6 +134,7 @@ class DatabaseService {
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    AppLogger.info('DB 마이그레이션 시작 (v$oldVersion → v$newVersion)');
     if (oldVersion < 2) {
       await _createFavoriteMealsTable(db);
     }
@@ -154,20 +164,57 @@ class DatabaseService {
         );
       }
     }
+    if (oldVersion < 6) {
+      final cols = await db.rawQuery('PRAGMA table_info(favorite_folders)');
+      final hasColor = cols.any((c) => c['name'] == 'color');
+      if (!hasColor) {
+        await db.execute(
+          "ALTER TABLE favorite_folders ADD COLUMN color TEXT NOT NULL DEFAULT 'white'",
+        );
+      }
+    }
+    if (oldVersion < 7) {
+      await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_favorite_meals_folder_id ON favorite_meals(folder_id)',
+      );
+    }
   }
 
   /// 해당 날짜에 저장된 설정 스냅샷이 없으면 현재 설정을 박제하여 저장하고,
-  /// 이미 스냅샷이 존재하면 과거 설정을 그대로 유지해 반환합니다.
+  /// 이미 존재하면 과거 설정을 유지해 반환합니다. JSON이 손상된 기존 행은
+  /// `ON DELETE CASCADE`로 식단 기록이 삭제되지 않도록 UPDATE로만 복구합니다.
   Future<DietSettings> ensureDailySnapshot(
     String date,
-    DietSettings currentSettings,
-  ) async {
-    final existing = await getDailySnapshot(date);
-    if (existing != null) return existing;
-
-    final db = await database;
+    DietSettings currentSettings, {
+    DatabaseExecutor? executor,
+  }) async {
+    final target = executor ?? await database;
+    final rows = await target.query(
+      'daily_records',
+      columns: ['settings_json'],
+      where: 'date = ?',
+      whereArgs: [date],
+      limit: 1,
+    );
     final now = DateTime.now().millisecondsSinceEpoch;
-    await db.insert(
+    if (rows.isNotEmpty) {
+      final raw = rows.first['settings_json'] as String?;
+      final parsed = DietSettings.tryParseJson(raw);
+      if (parsed != null) return parsed;
+      AppLogger.warning('daily_records($date) 손상된 settings_json 복구');
+      await target.update(
+        'daily_records',
+        {
+          'settings_json': jsonEncode(currentSettings.toJson()),
+          'updated_at': now,
+        },
+        where: 'date = ?',
+        whereArgs: [date],
+      );
+      return currentSettings;
+    }
+
+    final rowId = await target.insert(
       'daily_records',
       {
         'date': date,
@@ -177,7 +224,9 @@ class DatabaseService {
       },
       conflictAlgorithm: ConflictAlgorithm.ignore,
     );
-    return (await getDailySnapshot(date)) ?? currentSettings;
+    if (rowId > 0) return currentSettings;
+    return (await _getDailySnapshotWithExecutor(target, date)) ??
+        currentSettings;
   }
 
   /// 해당 날짜의 스냅샷 행이 이미 존재하는 경우에만 설정 JSON과 수정 시각을 갱신합니다.
@@ -202,7 +251,14 @@ class DatabaseService {
 
   Future<DietSettings?> getDailySnapshot(String date) async {
     final db = await database;
-    final rows = await db.query(
+    return _getDailySnapshotWithExecutor(db, date);
+  }
+
+  Future<DietSettings?> _getDailySnapshotWithExecutor(
+    DatabaseExecutor executor,
+    String date,
+  ) async {
+    final rows = await executor.query(
       'daily_records',
       columns: ['settings_json'],
       where: 'date = ?',
@@ -211,25 +267,26 @@ class DatabaseService {
     );
     if (rows.isEmpty) return null;
 
-    final raw = rows.first['settings_json'] as String;
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map<String, dynamic>) {
-        AppLogger.warning('daily_records($date) settings_json 형식이 올바르지 않습니다');
-        return null;
-      }
-      return DietSettings.fromJson(decoded);
-    } catch (e) {
-      AppLogger.warning('daily_records($date) settings_json 파싱 실패: $e');
-      return null;
+    final raw = rows.first['settings_json'] as String?;
+    final parsed = DietSettings.tryParseJson(raw);
+    if (parsed == null) {
+      AppLogger.warning('daily_records($date) settings_json 파싱 실패');
     }
+    return parsed;
   }
 
   Future<void> close() async {
-    final db = _database;
+    final inFlight = _opening;
+    Database? openedDuringClose;
+    if (inFlight != null) {
+      try {
+        openedDuringClose = await inFlight;
+      } catch (_) {}
+    }
+    final db = _database ?? openedDuringClose;
+    _database = null;
     if (db != null && db.isOpen) {
       await db.close();
     }
-    _database = null;
   }
 }

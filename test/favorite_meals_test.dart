@@ -1,12 +1,16 @@
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:plate_app/app.dart';
 import 'package:plate_app/components/common/icons/folder_plus_corner_icon.dart';
 import 'package:plate_app/components/common/plate_toast.dart';
+import 'package:plate_app/components/common/sliding_number.dart';
 import 'package:plate_app/components/diet/favorite_meals_popup.dart';
+import 'package:plate_app/components/diet/favorites/favorite_tiles.dart';
 import 'package:plate_app/components/diet/meal_entry_card.dart';
 import 'package:plate_app/models/diet_settings.dart';
+import 'package:plate_app/models/favorite_folder.dart';
 import 'package:plate_app/models/meal_nutrition.dart';
 import 'package:plate_app/state/favorite_meal_controller.dart';
 import 'package:plate_app/theme/app_colors.dart';
@@ -98,11 +102,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.descendant(
-        of: find.byKey(const Key('diet_progress_header')),
-        matching: find.text('310'),
-      ),
-      findsOneWidget,
+      tester
+          .widget<SlidingNumber>(
+            find.byKey(const Key('diet_progress_calorie_value')),
+          )
+          .value,
+      310,
     );
     expect(find.text('닭가슴살 샐러드 추가됨'), findsOneWidget);
   });
@@ -964,7 +969,11 @@ void main() {
     // 폴더 진입 후 외부 이름 변경 -> 폴더 헤더 이름이 실시간으로 갱신됨
     await tester.tap(find.text('기존 폴더'));
     await tester.pumpAndSettle();
-    await controller.renameFolder(folder!.id, '새 폴더명');
+    await controller.updateFolder(
+      folder!.id,
+      name: '새 폴더명',
+      color: folder.color,
+    );
     await tester.pumpAndSettle();
     expect(
       find.descendant(
@@ -973,5 +982,314 @@ void main() {
       ),
       findsOneWidget,
     );
+  });
+
+  testWidgets('즐겨찾기 폴더 생성 및 수정에서 8가지 색상을 선택해 적용할 수 있다', (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    addTearDown(PlateToast.reset);
+
+    await tester.pumpWidget(const PlateApp());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('gooey_menu_trigger')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('gooey_action_bookmark')));
+    await tester.pumpAndSettle();
+
+    // 1. 기본 색상(하양)으로 폴더 생성
+    await tester.tap(find.byKey(const Key('favorite_add_folder_btn')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('plate_input_dialog_field')),
+      '기본 폴더',
+    );
+    await tester.tap(find.byKey(const Key('plate_input_dialog_confirm')));
+    await tester.pumpAndSettle();
+
+    final defaultTileIcon = tester.widget<Icon>(
+      find.descendant(
+        of: find.ancestor(
+          of: find.text('기본 폴더'),
+          matching: find.byType(FavoriteFolderTile),
+        ),
+        matching: find.byIcon(Icons.folder_rounded),
+      ),
+    );
+    expect(defaultTileIcon.color, FavoriteFolderColor.white.color);
+
+    // 2. 핑크 색상으로 폴더 생성 -> 타일 및 폴더 헤더 아이콘에 반영됨
+    await tester.tap(find.byKey(const Key('favorite_add_folder_btn')));
+    await tester.pumpAndSettle();
+    for (final option in FavoriteFolderColor.values) {
+      expect(find.byKey(Key('folder_color_${option.key}')), findsOneWidget);
+    }
+    await tester.tap(find.byKey(const Key('folder_color_pink')));
+    await tester.pump();
+    await tester.enterText(
+      find.byKey(const Key('plate_input_dialog_field')),
+      '간식 폴더',
+    );
+    await tester.tap(find.byKey(const Key('plate_input_dialog_confirm')));
+    await tester.pumpAndSettle();
+
+    final pinkTileIcon = tester.widget<Icon>(
+      find.descendant(
+        of: find.ancestor(
+          of: find.text('간식 폴더'),
+          matching: find.byType(FavoriteFolderTile),
+        ),
+        matching: find.byIcon(Icons.folder_rounded),
+      ),
+    );
+    expect(pinkTileIcon.color, FavoriteFolderColor.pink.color);
+
+    await tester.tap(find.text('간식 폴더'));
+    await tester.pumpAndSettle();
+    final pinkHeaderIcon = tester.widget<Icon>(
+      find.descendant(
+        of: find.byKey(const Key('favorite_folder_back_btn')),
+        matching: find.byIcon(Icons.folder_rounded),
+      ),
+    );
+    expect(pinkHeaderIcon.color, FavoriteFolderColor.pink.color);
+
+    await tester.tap(find.byKey(const Key('favorite_folder_back_btn')));
+    await tester.pumpAndSettle();
+
+    // 3. 폴더 수정에서 색상만 파랑으로 변경
+    await tester.longPress(find.text('간식 폴더'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('favorite_folder_action_edit')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('folder_color_blue')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('plate_input_dialog_confirm')));
+    await tester.pumpAndSettle();
+
+    final blueTileIcon = tester.widget<Icon>(
+      find.descendant(
+        of: find.ancestor(
+          of: find.text('간식 폴더'),
+          matching: find.byType(FavoriteFolderTile),
+        ),
+        matching: find.byIcon(Icons.folder_rounded),
+      ),
+    );
+    expect(blueTileIcon.color, FavoriteFolderColor.blue.color);
+  });
+
+  test('메모를 제외한 이름·영양소가 모두 동일한 즐겨찾기는 중복 추가 및 수정이 차단된다', () async {
+    final controller = FavoriteMealController();
+    final folder = await controller.addFolder('아침');
+
+    const baseNutrition = MealNutrition(
+      calories: 320,
+      carbs: 30,
+      sugar: 2,
+      protein: 25,
+      fat: 10,
+      saturatedFat: 3,
+      transFat: 0,
+      sodium: 450,
+      cholesterol: 60,
+    );
+
+    final first = await controller.addFavorite(
+      name: '닭가슴살 샐러드',
+      nutrition: baseNutrition,
+      memo: '첫 메모',
+    );
+    expect(first, isNotNull);
+
+    // 메모·폴더·앞뒤 공백만 달라도 중복으로 차단
+    final dup = await controller.addFavorite(
+      name: '  닭가슴살 샐러드  ',
+      nutrition: baseNutrition,
+      memo: '다른 메모',
+      folderId: folder!.id,
+    );
+    expect(dup, isNull);
+    expect(controller.favorites.length, 1);
+
+    // 영양소 하나라도 다르면 추가 허용
+    final second = await controller.addFavorite(
+      name: '닭가슴살 샐러드',
+      nutrition: const MealNutrition(
+        calories: 320,
+        carbs: 30,
+        sugar: 2,
+        protein: 26,
+        fat: 10,
+        saturatedFat: 3,
+        transFat: 0,
+        sodium: 450,
+        cholesterol: 60,
+      ),
+      memo: '단백질 1g 차이',
+    );
+    expect(second, isNotNull);
+    expect(controller.favorites.length, 2);
+
+    // 본인 항목의 메모만 수정하는 것은 허용
+    final memoUpdated = await controller.updateFavorite(
+      id: first!.id,
+      name: '닭가슴살 샐러드',
+      nutrition: baseNutrition,
+      memo: '수정된 메모',
+    );
+    expect(memoUpdated, isNotNull);
+    expect(memoUpdated!.memo, '수정된 메모');
+
+    // 다른 항목과 동일하게 수정하는 것은 차단
+    final dupUpdate = await controller.updateFavorite(
+      id: second!.id,
+      name: '닭가슴살 샐러드',
+      nutrition: baseNutrition,
+      memo: '여전히 다른 메모',
+    );
+    expect(dupUpdate, isNull);
+    expect(
+      controller.favorites.firstWhere((e) => e.id == second.id).protein,
+      26,
+    );
+  });
+
+  testWidgets('즐겨찾기 추가 팝업과 식단 카드에서 메모만 다른 동일 음식 저장 시 토스트로 알리고 차단한다',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    addTearDown(PlateToast.reset);
+
+    await tester.pumpWidget(const PlateApp());
+    await tester.pumpAndSettle();
+
+    // 1. 즐겨찾기에 닭가슴살(단백질 25g, 메모: 메모1) 등록
+    await tester.tap(find.byKey(const Key('gooey_menu_trigger')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('gooey_action_bookmark')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('favorite_add_new_btn')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('meal_name_input')), '닭가슴살');
+    await tester.enterText(find.byKey(const Key('meal_nutrient_protein')), '25');
+    await tester.enterText(find.byKey(const Key('meal_memo_input')), '메모1');
+    await tester.tap(find.byKey(const Key('meal_submit_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('즐겨찾기에 추가했습니다'), findsOneWidget);
+
+    // 2. 메모만 바꿔 동일 음식 다시 추가 시도 -> 토스트 경고 + 팝업 유지 + 미저장
+    await tester.tap(find.byKey(const Key('favorite_add_new_btn')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('meal_name_input')), '닭가슴살');
+    await tester.enterText(find.byKey(const Key('meal_nutrient_protein')), '25');
+    await tester.enterText(find.byKey(const Key('meal_memo_input')), '메모2');
+    await tester.tap(find.byKey(const Key('meal_submit_btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('이미 동일한 음식이 즐겨찾기에 있습니다'), findsOneWidget);
+    expect(find.text('즐겨찾기 추가'), findsOneWidget);
+
+    // 팝업 닫고 즐겨찾기가 여전히 1건인지 확인
+    await tester.tap(find.byKey(const Key('plate_popup_close')).last);
+    await tester.pumpAndSettle();
+    expect(_findFavoriteItemByPrefix(), findsOneWidget);
+
+    // 3. 즐겨찾기 탭으로 오늘 식단에 추가(팝업 자동 닫힘) -> 식단 카드 액션 팝업에서 '즐겨찾기 추가' 시도
+    PlateToast.reset();
+    await tester.tap(_findFavoriteItemByPrefix().first);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(AnimatedMealEntryCard).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('meal_action_favorite')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('이미 동일한 음식이 즐겨찾기에 있습니다'), findsOneWidget);
+  });
+
+  testWidgets('즐겨찾기 타일 스와이프 시 공용 안쪽 border, 점진적 투명화, 임계점 햅틱이 동일하게 동작한다',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    addTearDown(PlateToast.reset);
+
+    final hapticCalls = <String>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'HapticFeedback.vibrate') {
+        hapticCalls.add('${call.arguments}');
+      }
+      return null;
+    });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+
+    final controller = FavoriteMealController();
+    final fav = await controller.addFavorite(
+      name: '단백질 쉐이크',
+      nutrition: const MealNutrition(calories: 200, protein: 30),
+    );
+    expect(fav, isNotNull);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => PlateToastHost(child: child!),
+        home: Scaffold(
+          body: FavoriteMealsPopup(
+            controller: controller,
+            settings: DietSettings(),
+            onSelectFavorite: (_) async {},
+            onAddNewFavorite: (_) {},
+            onEditFavorite: (_) {},
+            onClose: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final backingFinder = find.byKey(Key('favorite_swipe_backing_${fav!.id}'));
+    final opacityFinder = find.byKey(Key('favorite_swipe_opacity_${fav.id}'));
+    final cardRect = tester.getRect(find.text('단백질 쉐이크'));
+
+    expect(
+      (tester.widget<DecoratedBox>(backingFinder).decoration as BoxDecoration)
+          .border,
+      isNull,
+    );
+    expect(tester.widget<Opacity>(opacityFinder).opacity, 1.0);
+    expect(hapticCalls, isEmpty);
+
+    final gesture = await tester.startGesture(cardRect.center);
+    // 터치 슬롭을 먼저 넘겨 스와이프를 시작한 뒤 이동 측정
+    await gesture.moveBy(const Offset(-24, 0));
+    await tester.pump();
+    await gesture.moveBy(const Offset(-30, 0));
+    await tester.pump();
+
+    final draggingBorder = (tester
+            .widget<DecoratedBox>(backingFinder)
+            .decoration as BoxDecoration)
+        .border! as Border;
+    expect(draggingBorder.top.strokeAlign, BorderSide.strokeAlignInside);
+    final smallOpacity = tester.widget<Opacity>(opacityFinder).opacity;
+    expect(smallOpacity, lessThan(1.0));
+    expect(smallOpacity, greaterThan(0.0));
+    expect(hapticCalls, isEmpty);
+
+    await gesture.moveBy(const Offset(-120, 0));
+    await tester.pump();
+    expect(tester.widget<Opacity>(opacityFinder).opacity, lessThan(smallOpacity));
+    expect(hapticCalls.length, 1);
+
+    await gesture.cancel();
+    await tester.pumpAndSettle();
   });
 }

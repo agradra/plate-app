@@ -32,5 +32,5 @@ class DailyCalorieSummary {
   final int mealCount;
   final DietSettings settingsSnapshot;
 
-  double get targetCalories => settingsSnapshot.targetCalories.toDouble();
+  double get maxCalories => settingsSnapshot.maxCalories.toDouble();
 }

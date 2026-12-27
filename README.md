@@ -1,17 +1,17 @@
-# plate_app
+# plate
 
-Simple diet and workout tracker app
+칼로리·영양소 최소/최대 범위 기반의 식단 기록과 Gemini AI 식단 분석을 지원하는 Flutter 앱.
 
-## Getting Started
+<img src="docs/images/screenshot-diet.jpg" alt="PLATE 식단 화면" width="320" />
 
-This project is a starting point for a Flutter application.
+## Licenses
 
-A few resources to get you started if this is your first Flutter project:
+- **[Lucide](https://lucide.dev)** — ISC License (portions from Feather, MIT License)
+- **[shadcn/ui](https://ui.shadcn.com)** — MIT License
+- **[Animate UI](https://animate-ui.com)** — MIT License with Commons Clause
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+전체 라이선스 전문 및 패키지 라이선스는 앱 내 **설정 > 앱 정보 > 라이선스**([app_licenses.dart](lib/constants/app_licenses.dart))에서 확인할 수 있습니다.
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+---
+
+> [개발 가이드](docs/development.md)

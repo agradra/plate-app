@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -16,7 +14,7 @@ import '../common/plate_ui_primitives.dart';
 class LogCard extends StatelessWidget {
   const LogCard({super.key});
 
-  void _openLogPopup(BuildContext context) {
+  static void open(BuildContext context) {
     PlatePopupScope.of(context).open(
       PlatePopupRequest(
         heightFactor: 0.85,
@@ -25,6 +23,8 @@ class LogCard extends StatelessWidget {
       ),
     );
   }
+
+  void _openLogPopup(BuildContext context) => open(context);
 
   @override
   Widget build(BuildContext context) {
@@ -61,8 +61,15 @@ class LogCard extends StatelessWidget {
   }
 }
 
-class _LogViewerBody extends StatelessWidget {
+class _LogViewerBody extends StatefulWidget {
   const _LogViewerBody();
+
+  @override
+  State<_LogViewerBody> createState() => _LogViewerBodyState();
+}
+
+class _LogViewerBodyState extends State<_LogViewerBody> {
+  final Set<AppLogEntry> _expandedEntries = <AppLogEntry>{};
 
   String _formatTime(DateTime dt) {
     final h = dt.hour.toString().padLeft(2, '0');
@@ -93,13 +100,24 @@ class _LogViewerBody extends StatelessWidget {
     }
   }
 
+  void _toggleEntry(AppLogEntry entry) {
+    if (entry.detail == null || entry.detail!.isEmpty) return;
+    setState(() {
+      if (!_expandedEntries.remove(entry)) {
+        _expandedEntries.add(entry);
+      }
+    });
+  }
+
   Future<void> _copyAllLogs(List<AppLogEntry> entries) async {
-    final text = entries.reversed
-        .map(
-          (e) =>
-              '${_formatTime(e.timestamp)} [${_levelLabel(e.level)}] ${e.message}',
-        )
-        .join('\n');
+    final text = entries.reversed.map((e) {
+      final header =
+          '${_formatTime(e.timestamp)} [${_levelLabel(e.level)}] ${e.message}';
+      final detail = e.detail;
+      if (detail == null || detail.isEmpty) return header;
+      final indented = detail.split('\n').map((l) => '  $l').join('\n');
+      return '$header\n$indented';
+    }).join('\n');
     try {
       await Clipboard.setData(ClipboardData(text: text));
       PlateToast.success('로그를 복사했습니다');
@@ -120,12 +138,20 @@ class _LogViewerBody extends StatelessWidget {
         listenable: AppLogger.listenable,
         builder: (context, _) {
           final entries = AppLogger.entries;
+          if (_expandedEntries.isNotEmpty) {
+            if (entries.isEmpty) {
+              _expandedEntries.clear();
+            } else {
+              final activeSet = entries.toSet();
+              _expandedEntries.retainWhere(activeSet.contains);
+            }
+          }
 
           return Container(
             key: const Key('log_viewer_popup'),
             width: double.infinity,
             decoration: BoxDecoration(
-              color: AppColors.surface,
+              color: Colors.black,
               borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
               border: Border.all(color: AppColors.border),
             ),
@@ -146,9 +172,9 @@ class _LogViewerBody extends StatelessWidget {
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            const Expanded(
+                            Expanded(
                               child: Text(
-                                '앱 종료 시 로그는 초기화됩니다',
+                                '${entries.length}/${AppLogger.maxEntries}',
                                 style: AppTypography.caption,
                                 overflow: TextOverflow.ellipsis,
                               ),
@@ -200,16 +226,22 @@ class _LogViewerBody extends StatelessWidget {
                       ),
                       Container(height: 1, color: AppColors.border),
                       Expanded(
-                        child: SelectionArea(
-                          child: ListView.separated(
-                            padding: const EdgeInsets.all(AppSpacing.md),
-                            itemCount: entries.length,
-                            separatorBuilder: (_, _) =>
-                                const SizedBox(height: AppSpacing.xs),
-                            itemBuilder: (context, index) {
+                        child: Stack(
+                          children: [
+                            SelectionArea(
+                              child: ListView.separated(
+                                padding: const EdgeInsets.all(AppSpacing.md),
+                                itemCount: entries.length,
+                                separatorBuilder: (_, _) =>
+                                    const SizedBox(height: AppSpacing.xs2),
+                                itemBuilder: (context, index) {
                               final entry =
                                   entries[entries.length - 1 - index];
-                              return Row(
+                              final hasDetail =
+                                  entry.detail != null && entry.detail!.isNotEmpty;
+                              final isExpanded =
+                                  hasDetail && _expandedEntries.contains(entry);
+                              final summaryRow = Row(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
@@ -235,10 +267,79 @@ class _LogViewerBody extends StatelessWidget {
                                       ),
                                     ),
                                   ),
+                                  if (hasDetail) ...[
+                                    const SizedBox(width: AppSpacing.xs2),
+                                    Text(
+                                      isExpanded ? '접기 ▴' : '상세 ▾',
+                                      style: AppTypography.caption.copyWith(
+                                        fontSize: 10,
+                                        color: AppColors.textSecondary,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              );
+
+                              if (!hasDetail) return summaryRow;
+
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () => _toggleEntry(entry),
+                                    child: summaryRow,
+                                  ),
+                                  if (isExpanded)
+                                    Container(
+                                      margin: const EdgeInsets.only(top: 6),
+                                      padding: const EdgeInsets.all(10),
+                                      decoration: BoxDecoration(
+                                        color: AppColors.background,
+                                        borderRadius: BorderRadius.circular(
+                                          AppSpacing.radiusSm,
+                                        ),
+                                        border: Border.all(
+                                          color: AppColors.border,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        entry.detail!,
+                                        style: AppTypography.caption.copyWith(
+                                          fontFamily: 'monospace',
+                                          fontSize: 11,
+                                          height: 1.4,
+                                          color: AppColors.textSecondary,
+                                        ),
+                                      ),
+                                    ),
                                 ],
                               );
                             },
                           ),
+                        ),
+                            const Positioned(
+                              top: 0,
+                              left: 0,
+                              right: 0,
+                              child: PlateEdgeFadeMask(
+                                color: Colors.black,
+                                height: 14,
+                                fromTop: true,
+                              ),
+                            ),
+                            const Positioned(
+                              bottom: 0,
+                              left: 0,
+                              right: 0,
+                              child: PlateEdgeFadeMask(
+                                color: Colors.black,
+                                height: 14,
+                                fromTop: false,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],

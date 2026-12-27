@@ -2,7 +2,6 @@ import 'package:material_ui/material_ui.dart';
 
 /// 간격 및 모서리 반경 토큰 (벤토 위젯 스타일)
 abstract final class AppSpacing {
-  static const double xxs = 2;
   static const double xs = 4;
   static const double xs2 = 6;
   static const double sm = 8;
@@ -37,5 +36,24 @@ abstract final class AppSpacing {
       return const BorderRadius.vertical(top: inner, bottom: outer);
     }
     return const BorderRadius.all(inner);
+  }
+
+  static BorderRadius bentoGridRadius({
+    required int index,
+    required int count,
+    int columns = 2,
+  }) {
+    const outer = Radius.circular(bentoOuterRadius);
+    const inner = Radius.circular(bentoInnerRadius);
+    final row = index ~/ columns;
+    final col = index % columns;
+    final rowCount = (count + columns - 1) ~/ columns;
+    final isLastInRow = col == columns - 1 || index == count - 1;
+    return BorderRadius.only(
+      topLeft: (row == 0 && col == 0) ? outer : inner,
+      topRight: (row == 0 && isLastInRow) ? outer : inner,
+      bottomLeft: (row == rowCount - 1 && col == 0) ? outer : inner,
+      bottomRight: (row == rowCount - 1 && isLastInRow) ? outer : inner,
+    );
   }
 }

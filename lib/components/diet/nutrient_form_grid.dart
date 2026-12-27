@@ -1,14 +1,12 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/nutrient_type.dart';
 import '../../theme/app_spacing.dart';
 import '../../theme/app_typography.dart';
+import '../../utils/input_formatters.dart';
 import '../common/plate_ui_primitives.dart';
 
-/// 음수·문자 입력을 차단하는 양의 소수 입력 포매터
-final TextInputFormatter positiveDecimalFormatter =
-    FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*'));
+export '../../utils/input_formatters.dart' show BoundedDecimalTextInputFormatter;
 
 /// 활성화된 영양소들을 2열 그리드(간단 모드 시 1열 전체 폭) 입력 폼으로 렌더링하는 공용 위젯
 class NutrientFormGrid extends StatelessWidget {
@@ -19,6 +17,7 @@ class NutrientFormGrid extends StatelessWidget {
     required this.keyPrefix,
     this.hintText = '0',
     this.singleColumn = false,
+    this.scrollPadding = const EdgeInsets.all(20.0),
     this.onChanged,
   });
 
@@ -27,6 +26,7 @@ class NutrientFormGrid extends StatelessWidget {
   final String keyPrefix;
   final String hintText;
   final bool singleColumn;
+  final EdgeInsets scrollPadding;
   final void Function(NutrientType type, String value)? onChanged;
 
   @override
@@ -79,7 +79,10 @@ class NutrientFormGrid extends StatelessWidget {
           key: Key('$keyPrefix${type.name}'),
           controller: controllers[type],
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          inputFormatters: [positiveDecimalFormatter],
+          scrollPadding: scrollPadding,
+          inputFormatters: [
+            BoundedDecimalTextInputFormatter.forNutrient(type),
+          ],
           style: AppTypography.body,
           onChanged:
               onChanged != null ? (value) => onChanged!(type, value) : null,

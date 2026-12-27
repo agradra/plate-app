@@ -1,9 +1,11 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
+
 import '../models/daily_record.dart';
 import '../models/diet_settings.dart';
 import '../models/meal_entry.dart';
 import '../models/meal_nutrition.dart';
 import '../models/nutrient_type.dart';
+import '../services/app_logger.dart';
 import '../services/diet_repository.dart';
 import 'safe_change_notifier.dart';
 
@@ -24,23 +26,39 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
   String? _lastLogicalToday;
   DietSettings _activeSettings;
   bool _hasPersistedSnapshot = false;
+  bool _usingFallbackStorage = true;
   List<MealEntry> _entries = [];
+  List<MealEntry>? _unmodifiableEntriesCache;
+  MealNutrition? _cachedTotalNutrition;
+  Map<NutrientType, double>? _cachedNutrientTotals;
   final Set<String> _newlyAddedIds = {};
   final Map<String, DailyCalorieSummary> _dailySummaries = {};
+  Map<String, DailyCalorieSummary>? _unmodifiableSummariesCache;
   final Map<String, DailyRecord> _fallbackRecords = {};
   bool _isLoading = false;
   int _seq = 0;
   int _loadSeq = 0;
+  int _summarySeq = 0;
   int _settingsSyncSeq = 0;
 
   Map<String, DailyCalorieSummary> get dailySummaries =>
-      Map.unmodifiable(_dailySummaries);
+      _unmodifiableSummariesCache ??= Map.unmodifiable(_dailySummaries);
+
+  void _invalidateTotals() {
+    _unmodifiableEntriesCache = null;
+    _cachedTotalNutrition = null;
+    _cachedNutrientTotals = null;
+  }
+
+  void _invalidateSummariesCache() {
+    _unmodifiableSummariesCache = null;
+  }
 
   DailyCalorieSummary summaryForDate(
     String date,
     DietSettings fallbackSettings,
   ) {
-    if (date == _selectedDate) {
+    if (date == _selectedDate && !_isLoading) {
       return DailyCalorieSummary(
         date: date,
         totalCalories: totalCalories,
@@ -65,13 +83,16 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
       settingsSnapshot: _activeSettings,
     );
     _dailySummaries[_selectedDate] = summary;
-    _fallbackRecords[_selectedDate] = DailyRecord(
-      date: _selectedDate,
-      settingsSnapshot: _activeSettings,
-      entries: List<MealEntry>.from(_entries),
-      fromDatabase: false,
-      hasPersistedSnapshot: _hasPersistedSnapshot,
-    );
+    _invalidateSummariesCache();
+    if (_usingFallbackStorage) {
+      _fallbackRecords[_selectedDate] = DailyRecord(
+        date: _selectedDate,
+        settingsSnapshot: _activeSettings,
+        entries: List<MealEntry>.from(_entries),
+        fromDatabase: false,
+        hasPersistedSnapshot: _hasPersistedSnapshot,
+      );
+    }
   }
 
   Future<void> loadCalendarSummaries({
@@ -79,14 +100,26 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
     String? endDate,
     required DietSettings fallbackSettings,
   }) async {
+    final requestSeq = ++_summarySeq;
     final loaded = await _repository.loadDailyCalorieSummaries(
       startDate: startDate,
       endDate: endDate,
       fallbackSettings: fallbackSettings,
     );
-    if (isDisposed) return;
+    if (isDisposed || requestSeq != _summarySeq) return;
     if (loaded != null) {
+      if (startDate == null && endDate == null) {
+        _dailySummaries.clear();
+      } else {
+        _dailySummaries.removeWhere((date, _) {
+          final afterStart =
+              startDate == null || date.compareTo(startDate) >= 0;
+          final beforeEnd = endDate == null || date.compareTo(endDate) <= 0;
+          return afterStart && beforeEnd && !loaded.containsKey(date);
+        });
+      }
       _dailySummaries.addAll(loaded);
+      _invalidateSummariesCache();
     }
     if (!_isLoading) {
       // 현재 열려 있는 날짜의 라이브 합계 우선 반영
@@ -96,13 +129,15 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
         mealCount: _entries.length,
         settingsSnapshot: _activeSettings,
       );
+      _invalidateSummariesCache();
     }
     safeNotify();
   }
 
   String get selectedDate => _selectedDate;
   DietSettings get activeSettings => _activeSettings;
-  List<MealEntry> get entries => List.unmodifiable(_entries);
+  List<MealEntry> get entries =>
+      _unmodifiableEntriesCache ??= List.unmodifiable(_entries);
   bool get isLoading => _isLoading;
 
   bool isNewlyAdded(String id) => _newlyAddedIds.contains(id);
@@ -111,48 +146,22 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
     _newlyAddedIds.remove(id);
   }
 
-  /// 단일 순회로 칼로리 및 8종 영양소 합계를 계산
+  /// 단일 순회 결과를 캐싱해 스크롤 중 반복 계산을 방지
   MealNutrition get totalNutrition {
-    var calories = 0.0;
-    var carbs = 0.0;
-    var sugar = 0.0;
-    var protein = 0.0;
-    var fat = 0.0;
-    var saturatedFat = 0.0;
-    var transFat = 0.0;
-    var sodium = 0.0;
-    var cholesterol = 0.0;
-    for (final entry in _entries) {
-      calories += entry.calories;
-      carbs += entry.carbs;
-      sugar += entry.sugar;
-      protein += entry.protein;
-      fat += entry.fat;
-      saturatedFat += entry.saturatedFat;
-      transFat += entry.transFat;
-      sodium += entry.sodium;
-      cholesterol += entry.cholesterol;
-    }
-    return MealNutrition(
-      calories: calories,
-      carbs: carbs,
-      sugar: sugar,
-      protein: protein,
-      fat: fat,
-      saturatedFat: saturatedFat,
-      transFat: transFat,
-      sodium: sodium,
-      cholesterol: cholesterol,
+    final cached = _cachedTotalNutrition;
+    if (cached != null) return cached;
+    return _cachedTotalNutrition = MealNutrition.sum(
+      _entries.map((e) => e.nutrition),
     );
   }
 
   double get totalCalories => totalNutrition.calories;
 
   Map<NutrientType, double> get nutrientTotals {
-    final totals = totalNutrition;
-    return {
-      for (final type in NutrientType.values) type: totals.valueFor(type),
-    };
+    return _cachedNutrientTotals ??= Map<NutrientType, double>.unmodifiable({
+      for (final type in NutrientType.values)
+        type: totalNutrition.valueFor(type),
+    });
   }
 
   Future<void> loadDate(String date, DietSettings currentSettings) async {
@@ -163,6 +172,7 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
     _newlyAddedIds.clear();
     if (isDateChanging) {
       _entries = [];
+      _invalidateTotals();
       _hasPersistedSnapshot = false;
       _activeSettings = currentSettings;
     }
@@ -177,11 +187,14 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
 
       if (isDisposed || requestSeq != _loadSeq) return;
       if (record.fromDatabase) {
+        _usingFallbackStorage = false;
+        _fallbackRecords.clear();
         _activeSettings = record.settingsSnapshot;
         _hasPersistedSnapshot =
             record.hasPersistedSnapshot || record.entries.isNotEmpty;
         _entries = record.entries;
       } else {
+        _usingFallbackStorage = true;
         final cached = _fallbackRecords[date];
         if (cached != null) {
           _hasPersistedSnapshot =
@@ -196,6 +209,7 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
           _entries = [];
         }
       }
+      _invalidateTotals();
       _syncSelectedSummary();
     } finally {
       if (!isDisposed && requestSeq == _loadSeq) {
@@ -207,7 +221,9 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
 
   /// 백업 복원 등 외부 데이터 변경 시 캐시를 비우고 날짜 기록을 다시 로드
   Future<void> resetAndReload(DietSettings latestSettings) async {
+    _summarySeq += 1;
     _dailySummaries.clear();
+    _invalidateSummariesCache();
     _fallbackRecords.clear();
     _lastLogicalToday = latestSettings.resolveLogicalDate(DateTime.now());
     await loadDate(_lastLogicalToday!, latestSettings);
@@ -220,6 +236,7 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
     final prevToday = _lastLogicalToday;
     _lastLogicalToday = today;
     if (prevToday != null && today != prevToday && _selectedDate == prevToday) {
+      AppLogger.info('논리적 날짜 자동 전환 ($prevToday → $today)');
       return loadDate(today, currentSettings);
     }
     return Future.value();
@@ -242,6 +259,7 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
         mealCount: todaySummary.mealCount,
         settingsSnapshot: currentSettings,
       );
+      _invalidateSummariesCache();
     }
     final todayFallback = _fallbackRecords[nextToday];
     if (todayFallback != null) {
@@ -261,7 +279,11 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
         date: nextToday,
         settings: currentSettings,
       );
-      if (isDisposed || syncSeq != _settingsSyncSeq) return;
+      if (isDisposed ||
+          syncSeq != _settingsSyncSeq ||
+          _selectedDate != prevToday) {
+        return;
+      }
       await loadDate(nextToday, currentSettings);
       return;
     }
@@ -270,7 +292,9 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
     final wasLoadingToday = isViewingToday && _isLoading;
     if (isViewingToday || (!_hasPersistedSnapshot && _entries.isEmpty)) {
       _activeSettings = currentSettings;
-      _syncSelectedSummary();
+      if (!_isLoading) {
+        _syncSelectedSummary();
+      }
       safeNotify();
     } else if (todaySummary != null || todayFallback != null) {
       safeNotify();
@@ -281,7 +305,10 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
       date: nextToday,
       settings: currentSettings,
     );
-    if (wasLoadingToday && !isDisposed && syncSeq == _settingsSyncSeq) {
+    if (wasLoadingToday &&
+        !isDisposed &&
+        syncSeq == _settingsSyncSeq &&
+        _selectedDate == nextToday) {
       await loadDate(nextToday, currentSettings);
     }
   }
@@ -294,14 +321,16 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
   }) async {
     final now = DateTime.now();
     _seq += 1;
-    _loadSeq += 1;
+    final mutationSeq = ++_loadSeq;
+    final targetDate = _selectedDate;
+    _isLoading = false;
     final cleanName = MealNutrition.sanitizeText(
       name,
       maxLength: MealNutrition.maxNameLength,
     );
     final entry = MealEntry.fromNutrition(
       id: 'meal_${now.microsecondsSinceEpoch}_$_seq',
-      date: _selectedDate,
+      date: targetDate,
       name: cleanName,
       nutrition: nutrition.sanitized(),
       memo: MealNutrition.sanitizeOptionalMemo(memo),
@@ -313,6 +342,7 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
     final prevPersisted = _hasPersistedSnapshot;
 
     _entries = [entry, ..._entries];
+    _invalidateTotals();
     _newlyAddedIds.add(entry.id);
     if (!_hasPersistedSnapshot) {
       _activeSettings = currentSettings;
@@ -326,13 +356,103 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
         entry: entry,
         currentSettings: _activeSettings,
       );
-    } catch (_) {
-      _entries = prevEntries;
-      _newlyAddedIds.remove(entry.id);
-      _activeSettings = prevSettings;
-      _hasPersistedSnapshot = prevPersisted;
-      _syncSelectedSummary();
-      safeNotify();
+    } catch (e) {
+      AppLogger.error('식단 저장 실패 (롤백): $e');
+      if (!isDisposed && _selectedDate == targetDate) {
+        if (mutationSeq == _loadSeq) {
+          _entries = prevEntries;
+          _activeSettings = prevSettings;
+          _hasPersistedSnapshot = prevPersisted;
+        } else {
+          _entries = _entries.where((item) => item.id != entry.id).toList();
+        }
+        _invalidateTotals();
+        _newlyAddedIds.remove(entry.id);
+        _syncSelectedSummary();
+        safeNotify();
+      }
+      rethrow;
+    }
+
+    return entry;
+  }
+
+  /// 과거 기록 등에서 호출할 때 현재 시각 기준 '오늘' 논리 날짜에 식단을 추가
+  Future<MealEntry> addMealToToday({
+    required String name,
+    required MealNutrition nutrition,
+    String? memo,
+    required DietSettings currentSettings,
+  }) async {
+    final now = DateTime.now();
+    final todayDate = currentSettings.resolveLogicalDate(now);
+    if (todayDate == _selectedDate) {
+      return addMeal(
+        name: name,
+        nutrition: nutrition,
+        memo: memo,
+        currentSettings: currentSettings,
+      );
+    }
+
+    _seq += 1;
+    final cleanName = MealNutrition.sanitizeText(
+      name,
+      maxLength: MealNutrition.maxNameLength,
+    );
+    final entry = MealEntry.fromNutrition(
+      id: 'meal_${now.microsecondsSinceEpoch}_$_seq',
+      date: todayDate,
+      name: cleanName,
+      nutrition: nutrition.sanitized(),
+      memo: MealNutrition.sanitizeOptionalMemo(memo),
+      createdAt: now.millisecondsSinceEpoch,
+    );
+
+    final prevSummary = _dailySummaries[todayDate];
+    final prevFallback = _fallbackRecords[todayDate];
+    final targetSettings = prevSummary?.settingsSnapshot ?? currentSettings;
+
+    _dailySummaries[todayDate] = DailyCalorieSummary(
+      date: todayDate,
+      totalCalories: (prevSummary?.totalCalories ?? 0.0) + entry.calories,
+      mealCount: (prevSummary?.mealCount ?? 0) + 1,
+      settingsSnapshot: targetSettings,
+    );
+    _invalidateSummariesCache();
+    if (_usingFallbackStorage) {
+      final baseEntries = prevFallback?.entries ?? const <MealEntry>[];
+      _fallbackRecords[todayDate] = DailyRecord(
+        date: todayDate,
+        settingsSnapshot: targetSettings,
+        entries: [entry, ...baseEntries],
+        fromDatabase: false,
+        hasPersistedSnapshot: true,
+      );
+    }
+    safeNotify();
+
+    try {
+      await _repository.insertMeal(
+        entry: entry,
+        currentSettings: targetSettings,
+      );
+    } catch (e) {
+      AppLogger.error('오늘 식단 추가 실패 (롤백): $e');
+      if (!isDisposed) {
+        if (prevSummary != null) {
+          _dailySummaries[todayDate] = prevSummary;
+        } else {
+          _dailySummaries.remove(todayDate);
+        }
+        if (prevFallback != null) {
+          _fallbackRecords[todayDate] = prevFallback;
+        } else {
+          _fallbackRecords.remove(todayDate);
+        }
+        _invalidateSummariesCache();
+        safeNotify();
+      }
       rethrow;
     }
 
@@ -345,16 +465,19 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
     required DietSettings currentSettings,
   }) async {
     if (items.isEmpty) return const [];
-    _loadSeq += 1;
+    final mutationSeq = ++_loadSeq;
+    final targetDate = _selectedDate;
+    _isLoading = false;
     final baseTime = DateTime.now();
     final created = <MealEntry>[];
     for (var i = 0; i < items.length; i++) {
       final item = items[i];
       _seq += 1;
-      final loggedAt = baseTime.add(Duration(microseconds: i));
+      // SQLite logged_at(ms) 정렬 결정성을 보장하기 위해 ms 단위로 간격 부여
+      final loggedAt = baseTime.add(Duration(milliseconds: i));
       final entry = MealEntry.fromNutrition(
         id: 'meal_${loggedAt.microsecondsSinceEpoch}_$_seq',
-        date: _selectedDate,
+        date: targetDate,
         name: MealNutrition.sanitizeText(
           item.name,
           maxLength: MealNutrition.maxNameLength,
@@ -372,6 +495,7 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
     final prevPersisted = _hasPersistedSnapshot;
 
     _entries = [...created.reversed, ..._entries];
+    _invalidateTotals();
     if (!_hasPersistedSnapshot) {
       _activeSettings = currentSettings;
       _hasPersistedSnapshot = true;
@@ -384,15 +508,23 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
         entries: created,
         currentSettings: _activeSettings,
       );
-    } catch (_) {
-      _entries = prevEntries;
-      for (final entry in created) {
-        _newlyAddedIds.remove(entry.id);
+    } catch (e) {
+      AppLogger.error('다중 식단 저장 실패 (${created.length}건 롤백): $e');
+      if (!isDisposed && _selectedDate == targetDate) {
+        final createdIds = created.map((e) => e.id).toSet();
+        if (mutationSeq == _loadSeq) {
+          _entries = prevEntries;
+          _activeSettings = prevSettings;
+          _hasPersistedSnapshot = prevPersisted;
+        } else {
+          _entries =
+              _entries.where((item) => !createdIds.contains(item.id)).toList();
+        }
+        _invalidateTotals();
+        _newlyAddedIds.removeAll(createdIds);
+        _syncSelectedSummary();
+        safeNotify();
       }
-      _activeSettings = prevSettings;
-      _hasPersistedSnapshot = prevPersisted;
-      _syncSelectedSummary();
-      safeNotify();
       rethrow;
     }
 
@@ -404,12 +536,13 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
     required String name,
     required MealNutrition nutrition,
     String? memo,
-    required DietSettings currentSettings,
   }) async {
     final index = _entries.indexWhere((e) => e.id == id);
     if (index == -1) return null;
 
-    _loadSeq += 1;
+    final mutationSeq = ++_loadSeq;
+    final targetDate = _selectedDate;
+    _isLoading = false;
     final existing = _entries[index];
     final updated = MealEntry.fromNutrition(
       id: existing.id,
@@ -427,6 +560,7 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
     final next = List<MealEntry>.from(_entries);
     next[index] = updated;
     _entries = next;
+    _invalidateTotals();
     _syncSelectedSummary();
     safeNotify();
 
@@ -435,28 +569,57 @@ class DietLogController extends ChangeNotifier with SafeChangeNotifier {
         entry: updated,
         currentSettings: _activeSettings,
       );
-    } catch (_) {
-      _entries = prevEntries;
-      _syncSelectedSummary();
-      safeNotify();
+    } catch (e) {
+      AppLogger.error('식단 수정 실패 (롤백): $e');
+      if (!isDisposed && _selectedDate == targetDate) {
+        if (mutationSeq == _loadSeq) {
+          _entries = prevEntries;
+        } else {
+          final currentIndex = _entries.indexWhere((item) => item.id == id);
+          if (currentIndex != -1) {
+            final restored = List<MealEntry>.from(_entries);
+            restored[currentIndex] = existing;
+            _entries = restored;
+          }
+        }
+        _invalidateTotals();
+        _syncSelectedSummary();
+        safeNotify();
+      }
       rethrow;
     }
     return updated;
   }
 
   Future<void> deleteMeal(String id) async {
-    _loadSeq += 1;
+    final removedIndex = _entries.indexWhere((e) => e.id == id);
+    if (removedIndex == -1) return;
+    final mutationSeq = ++_loadSeq;
+    final targetDate = _selectedDate;
+    _isLoading = false;
     final prevEntries = _entries;
+    final removed = _entries[removedIndex];
+    _newlyAddedIds.remove(id);
     _entries = _entries.where((e) => e.id != id).toList();
+    _invalidateTotals();
     _syncSelectedSummary();
     safeNotify();
 
     try {
       await _repository.deleteMeal(id);
-    } catch (_) {
-      _entries = prevEntries;
-      _syncSelectedSummary();
-      safeNotify();
+    } catch (e) {
+      AppLogger.error('식단 삭제 실패 (롤백): $e');
+      if (!isDisposed && _selectedDate == targetDate) {
+        if (mutationSeq == _loadSeq) {
+          _entries = prevEntries;
+        } else if (!_entries.any((item) => item.id == removed.id)) {
+          _entries = [removed, ..._entries]
+            ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        }
+        _invalidateTotals();
+        _syncSelectedSummary();
+        safeNotify();
+      }
       rethrow;
     }
   }

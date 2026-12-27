@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui';
 
 import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
@@ -159,11 +158,6 @@ class _SpringDropdownState<T> extends State<SpringDropdown<T>>
     AppMotion.fadeSpring.stiffness,
     AppMotion.fadeSpring.damping,
   );
-  final _SpringState _ts = _SpringState(
-    1,
-    AppMotion.pressSpring.stiffness,
-    AppMotion.pressSpring.damping,
-  );
   final _SpringState _r = _SpringState(
     1,
     AppMotion.settleSpring.stiffness,
@@ -185,6 +179,23 @@ class _SpringDropdownState<T> extends State<SpringDropdown<T>>
       widget.options.indexWhere((o) => o.value == widget.value);
 
   bool _reduceMotion = false;
+  bool _isPicking = false;
+
+  double _maxVisibleHeight(double mh) {
+    final topInset = MediaQuery.paddingOf(context).top;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final availableSpace = _openUpward
+        ? math.max(88.0, _triggerRect.top - topInset - _menuGap - _viewportMargin)
+        : math.max(
+            88.0,
+            _viewportSize.height -
+                bottomInset -
+                _triggerRect.bottom -
+                _menuGap -
+                _viewportMargin,
+          );
+    return math.min(mh, availableSpace);
+  }
 
   @override
   void initState() {
@@ -314,7 +325,16 @@ class _SpringDropdownState<T> extends State<SpringDropdown<T>>
     }
 
     var needsWake = false;
-    if (selectedOpt != null &&
+    if (selectedOpt == null && _hasLastRenderedValue) {
+      _lastRenderedValue = null;
+      _hasLastRenderedValue = false;
+      _slotData[0] = null;
+      _slotData[1] = null;
+      _frontSlot = 0;
+      _r.x = _r.t = 1;
+      _r.v = 0;
+      needsWake = true;
+    } else if (selectedOpt != null &&
         (!_hasLastRenderedValue || selectedOpt.value != _lastRenderedValue)) {
       final hadPrev = _hasLastRenderedValue;
       _lastRenderedValue = selectedOpt.value;
@@ -395,6 +415,7 @@ class _SpringDropdownState<T> extends State<SpringDropdown<T>>
     if (widget.disabled && nextOpen) return;
     if (_open == nextOpen) return;
     _clearTimers();
+    _isPicking = false;
 
     if (nextOpen) {
       _measureTriggerAndDirection();
@@ -409,11 +430,15 @@ class _SpringDropdownState<T> extends State<SpringDropdown<T>>
 
     final reduce = _reduceMotion;
     final mh = _menuHeight;
+    final maxVisibleH = _maxVisibleHeight(mh);
 
     _h.tune(300, 23, reduceMotion: reduce);
     _c.tune(300, 18, reduceMotion: reduce);
     _o.tune(400, 34, reduceMotion: reduce);
-    _h.t = nextOpen ? mh : 0.0;
+    if (!nextOpen && _h.x > maxVisibleH) {
+      _h.x = maxVisibleH;
+    }
+    _h.t = nextOpen ? maxVisibleH : 0.0;
     _c.t = nextOpen ? 1.0 : 0.0;
     _o.t = nextOpen ? 1.0 : 0.0;
 
@@ -440,11 +465,8 @@ class _SpringDropdownState<T> extends State<SpringDropdown<T>>
         _rowMotions[i].k.t = isSel ? 1.0 : 0.0;
         _rowMotions[i].k.v = 0.0;
       }
-      final firstEnabled = widget.options.indexWhere((o) => !o.disabled);
-      final initialIdx =
-          selIdx >= 0 && !widget.options[selIdx].disabled ? selIdx : firstEnabled;
-      if (initialIdx >= 0) {
-        _hoverRow(initialIdx, snap: true);
+      if (selIdx >= 0 && !widget.options[selIdx].disabled) {
+        _hoverRow(selIdx, snap: true);
       }
     } else {
       final selIdx = _selectedIndex;
@@ -459,13 +481,14 @@ class _SpringDropdownState<T> extends State<SpringDropdown<T>>
   }
 
   void _pickOption(int idx) {
+    if (_isPicking || !_open) return;
     if (idx < 0 || idx >= widget.options.length) return;
     final opt = widget.options[idx];
     if (opt.disabled) return;
 
+    _isPicking = true;
     final reduce = _reduceMotion;
-    _ts.tune(500, 18, reduceMotion: reduce);
-    _ts.x = reduce ? 1.0 : 0.96;
+    _hoverRow(idx);
     for (var i = 0; i < _rowMotions.length; i++) {
       _rowMotions[i].k.t = i == idx ? 1.0 : 0.0;
     }
@@ -479,9 +502,6 @@ class _SpringDropdownState<T> extends State<SpringDropdown<T>>
 
   void _handleTriggerTap() {
     if (widget.disabled || widget.options.isEmpty) return;
-    final reduce = _reduceMotion;
-    _ts.tune(500, 18, reduceMotion: reduce);
-    _ts.x = reduce ? 1.0 : 0.968;
     _setOpen(!_open);
   }
 
@@ -507,7 +527,6 @@ class _SpringDropdownState<T> extends State<SpringDropdown<T>>
       _h.step(subDt);
       _c.step(subDt);
       _o.step(subDt);
-      _ts.step(subDt);
       _r.step(subDt);
       _ht.step(subDt);
       _hb.step(subDt);
@@ -522,7 +541,6 @@ class _SpringDropdownState<T> extends State<SpringDropdown<T>>
         !_h.isSettled(0.08) ||
         !_c.isSettled() ||
         !_o.isSettled() ||
-        !_ts.isSettled() ||
         !_r.isSettled() ||
         !_ht.isSettled(0.08) ||
         !_hb.isSettled(0.08) ||
@@ -577,22 +595,22 @@ class _SpringDropdownState<T> extends State<SpringDropdown<T>>
         child: ListenableBuilder(
           listenable: _frameNotifier,
           builder: (context, _) {
-            return Transform.scale(
-              scale: _ts.x,
-              child: GestureDetector(
-                key: _triggerKey,
-                onTap: widget.disabled ? null : _handleTriggerTap,
-                behavior: HitTestBehavior.opaque,
-                child: Container(
-                  height: effectiveHeight,
-                  padding: effectivePadding,
-                  decoration: BoxDecoration(
-                    color: effectiveBg,
-                    borderRadius: effectiveRadius,
-                    border: widget.compact
-                        ? Border.all(color: AppColors.border, width: 1)
-                        : null,
-                  ),
+            return GestureDetector(
+              key: _triggerKey,
+              onTap: widget.disabled ? null : _handleTriggerTap,
+              behavior: HitTestBehavior.opaque,
+              child: AnimatedContainer(
+                duration: AppMotion.normal,
+                curve: AppMotion.standardCurve,
+                height: effectiveHeight,
+                padding: effectivePadding,
+                decoration: BoxDecoration(
+                  color: effectiveBg,
+                  borderRadius: effectiveRadius,
+                  border: widget.compact
+                      ? Border.all(color: AppColors.border, width: 1)
+                      : null,
+                ),
                   child: Row(
                     children: [
                       Expanded(
@@ -621,7 +639,6 @@ class _SpringDropdownState<T> extends State<SpringDropdown<T>>
                     ],
                   ),
                 ),
-              ),
             );
           },
         ),
@@ -720,19 +737,7 @@ class _SpringDropdownState<T> extends State<SpringDropdown<T>>
     }
 
     final mh = _menuHeight;
-    final topInset = MediaQuery.paddingOf(context).top;
-    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
-    final availableSpace = _openUpward
-        ? math.max(88.0, _triggerRect.top - topInset - _menuGap - _viewportMargin)
-        : math.max(
-            88.0,
-            _viewportSize.height -
-                bottomInset -
-                _triggerRect.bottom -
-                _menuGap -
-                _viewportMargin,
-          );
-    final maxVisibleH = math.min(mh, availableSpace);
+    final maxVisibleH = _maxVisibleHeight(mh);
     final h = math.min(math.max(0.0, _h.x), maxVisibleH);
     final o = _o.x.clamp(0.0, 1.0);
     final isMenuVisible = h >= 1.0;
@@ -768,8 +773,7 @@ class _SpringDropdownState<T> extends State<SpringDropdown<T>>
 
     final scaleX = 0.92 + 0.08 * (h / mh).clamp(0.0, 1.05);
     final rowSlideDir = _openUpward ? 1.0 : -1.0;
-    final menuBg = Color.lerp(AppColors.surface, AppColors.background, 0.06)!
-        .withValues(alpha: 0.94);
+    final menuBg = Color.lerp(AppColors.surfaceElevated, AppColors.surface, 0.35)!;
 
     final htMax = math.max(_pad, mh - _pad - 16.0);
     final ht = _ht.x.clamp(_pad, math.max(_pad, _hb.x - 16.0)).clamp(_pad, htMax).toDouble();
@@ -780,7 +784,7 @@ class _SpringDropdownState<T> extends State<SpringDropdown<T>>
       children: [
         Positioned.fill(
           child: GestureDetector(
-            behavior: HitTestBehavior.translucent,
+            behavior: HitTestBehavior.opaque,
             onTap: () => _setOpen(false),
           ),
         ),
@@ -811,11 +815,16 @@ class _SpringDropdownState<T> extends State<SpringDropdown<T>>
                 ),
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(16),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-                    child: Container(
+                  child: Container(
+                    decoration: BoxDecoration(
                       color: menuBg,
-                      child: SingleChildScrollView(
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: AppColors.surfaceBorder,
+                        width: 1.0,
+                      ),
+                    ),
+                    child: SingleChildScrollView(
                         physics: mh > maxVisibleH
                             ? const ClampingScrollPhysics()
                             : const NeverScrollableScrollPhysics(),
@@ -867,7 +876,6 @@ class _SpringDropdownState<T> extends State<SpringDropdown<T>>
               ),
             ),
           ),
-        ),
       ],
     );
   }
@@ -885,87 +893,77 @@ class _SpringDropdownState<T> extends State<SpringDropdown<T>>
     final effectiveOpacity =
         opt.disabled ? (sVal * 0.45) : sVal;
 
-    return MouseRegion(
-      onEnter: (_) {
-        if (_open && !opt.disabled) _hoverRow(index);
+    return GestureDetector(
+      key: opt.itemKey,
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        if (_open && !opt.disabled) {
+          _pickOption(index);
+        }
       },
-      child: Listener(
-        onPointerDown: (_) {
-          if (_open && !opt.disabled) _hoverRow(index);
-        },
-        child: GestureDetector(
-          key: opt.itemKey,
-          behavior: HitTestBehavior.opaque,
-          onTap: () {
-            if (_open && !opt.disabled) {
-              _pickOption(index);
-            }
-          },
-          child: Transform.translate(
-            offset: Offset(0, dy),
-            child: Opacity(
-              opacity: effectiveOpacity,
-              child: Container(
-                height: _rowH,
-                padding: const EdgeInsets.fromLTRB(12, 0, 10, 0),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(11),
-                ),
-                child: Row(
-                  children: [
-                    if (opt.dotColor != null) ...[
-                      Container(
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(
-                          color: opt.dotColor,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 9),
-                    ],
-                    Expanded(
-                      child: Text(
-                        opt.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTypography.body.copyWith(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w500,
-                          letterSpacing: -0.1,
-                          color: opt.soldOut
-                              ? AppColors.textMuted
-                              : AppColors.textPrimary,
-                          decoration: opt.soldOut
-                              ? TextDecoration.lineThrough
-                              : TextDecoration.none,
-                        ),
-                      ),
+      child: Transform.translate(
+        offset: Offset(0, dy),
+        child: Opacity(
+          opacity: effectiveOpacity,
+          child: Container(
+            height: _rowH,
+            padding: const EdgeInsets.fromLTRB(12, 0, 10, 0),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(11),
+            ),
+            child: Row(
+              children: [
+                if (opt.dotColor != null) ...[
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: opt.dotColor,
+                      shape: BoxShape.circle,
                     ),
-                    if (opt.subLabel != null) ...[
-                      const SizedBox(width: 6),
-                      Text(
-                        opt.subLabel!,
-                        style: AppTypography.caption.copyWith(
-                          color: AppColors.textSecondary,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                    ],
-                    const SizedBox(width: 8),
-                    SizedBox(
-                      width: 17,
-                      height: 17,
-                      child: CustomPaint(
-                        painter: _CheckTickPainter(
-                          progress: tickProgress,
-                          color: AppColors.textPrimary,
-                        ),
-                      ),
+                  ),
+                  const SizedBox(width: 9),
+                ],
+                Expanded(
+                  child: Text(
+                    opt.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTypography.body.copyWith(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w500,
+                      letterSpacing: -0.1,
+                      color: opt.soldOut
+                          ? AppColors.textMuted
+                          : AppColors.textPrimary,
+                      decoration: opt.soldOut
+                          ? TextDecoration.lineThrough
+                          : TextDecoration.none,
                     ),
-                  ],
+                  ),
                 ),
-              ),
+                if (opt.subLabel != null) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    opt.subLabel!,
+                    style: AppTypography.caption.copyWith(
+                      color: AppColors.textSecondary,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 17,
+                  height: 17,
+                  child: CustomPaint(
+                    painter: _CheckTickPainter(
+                      progress: tickProgress,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),

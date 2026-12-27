@@ -51,7 +51,7 @@ class _FolderPlusCornerIconState extends State<FolderPlusCornerIcon>
         .chain(CurveTween(curve: Curves.easeOutBack))
         .animate(_controller);
 
-    widget.controller?.attach(_start, _stop);
+    widget.controller?.attach(_start);
   }
 
   @override
@@ -59,7 +59,7 @@ class _FolderPlusCornerIconState extends State<FolderPlusCornerIcon>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller?.detach(_start);
-      widget.controller?.attach(_start, _stop);
+      widget.controller?.attach(_start);
     }
   }
 
@@ -67,10 +67,6 @@ class _FolderPlusCornerIconState extends State<FolderPlusCornerIcon>
     if (!widget.isAnimated) return;
     if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) return;
     _controller.forward(from: 0);
-  }
-
-  void _stop() {
-    _controller.reset();
   }
 
   @override

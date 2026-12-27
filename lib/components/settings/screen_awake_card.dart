@@ -4,6 +4,7 @@ import '../../theme/app_colors.dart';
 import '../../theme/app_spacing.dart';
 import '../../theme/app_typography.dart';
 import '../common/icons/smartphone_icon.dart';
+import '../common/plate_switch.dart';
 import '../common/plate_ui_primitives.dart';
 
 /// 설정 탭에서 운동 중 화면 켜짐 유지 여부를 제어하는 카드
@@ -43,7 +44,7 @@ class ScreenAwakeCard extends StatelessWidget {
             ),
           ),
           const SizedBox(width: AppSpacing.sm),
-          Switch(
+          PlateSwitch(
             key: const Key('settings_keep_awake_switch'),
             value: isEnabled,
             onChanged: onChanged,

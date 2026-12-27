@@ -59,20 +59,22 @@ class FavoriteMealRepository {
     try {
       final db = await dbService.database;
       await db.transaction((txn) async {
-        await txn.insert(
+        final batch = txn.batch();
+        batch.insert(
           'favorite_meals',
           meal.toMap(),
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
         for (final item in reindexed) {
           if (item.id == meal.id) continue;
-          await txn.update(
+          batch.update(
             'favorite_meals',
             {'sort_order': item.sortOrder},
             where: 'id = ?',
             whereArgs: [item.id],
           );
         }
+        await batch.commit(noResult: true);
       });
     } on MissingPluginException {
       // 단위/위젯 테스트 환경에서 sqflite 플랫폼 채널이 없는 경우 무시
@@ -146,21 +148,23 @@ class FavoriteMealRepository {
     try {
       final db = await dbService.database;
       await db.transaction((txn) async {
+        final batch = txn.batch();
         final placeholders = List.filled(mealIds.length, '?').join(', ');
-        await txn.update(
+        batch.update(
           'favorite_meals',
           {'folder_id': folderId},
           where: 'id IN ($placeholders)',
           whereArgs: mealIds,
         );
         for (final meal in reindexed) {
-          await txn.update(
+          batch.update(
             'favorite_meals',
             {'sort_order': meal.sortOrder},
             where: 'id = ?',
             whereArgs: [meal.id],
           );
         }
+        await batch.commit(noResult: true);
       });
     } on MissingPluginException {
       // 단위/위젯 테스트 환경에서 sqflite 플랫폼 채널이 없는 경우 무시
@@ -175,14 +179,16 @@ class FavoriteMealRepository {
     try {
       final db = await dbService.database;
       await db.transaction((txn) async {
+        final batch = txn.batch();
         for (final meal in meals) {
-          await txn.update(
+          batch.update(
             'favorite_meals',
             {'sort_order': meal.sortOrder},
             where: 'id = ?',
             whereArgs: [meal.id],
           );
         }
+        await batch.commit(noResult: true);
       });
     } on MissingPluginException {
       // 단위/위젯 테스트 환경에서 sqflite 플랫폼 채널이 없는 경우 무시
@@ -205,22 +211,6 @@ class FavoriteMealRepository {
     }
   }
 
-  Future<void> insertFolder(FavoriteFolder folder) async {
-    final dbService = _resolvedDb;
-    if (dbService == null) return;
-
-    try {
-      final db = await dbService.database;
-      await db.insert(
-        'favorite_folders',
-        folder.toMap(),
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
-    } on MissingPluginException {
-      // 단위/위젯 테스트 환경에서 sqflite 플랫폼 채널이 없는 경우 무시
-    }
-  }
-
   /// 폴더 추가와 전체 폴더 정렬 순서 갱신을 단일 트랜잭션으로 처리
   Future<void> insertFolderWithSortOrders(
     FavoriteFolder folder,
@@ -232,20 +222,22 @@ class FavoriteMealRepository {
     try {
       final db = await dbService.database;
       await db.transaction((txn) async {
-        await txn.insert(
+        final batch = txn.batch();
+        batch.insert(
           'favorite_folders',
           folder.toMap(),
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
         for (final item in reindexed) {
           if (item.id == folder.id) continue;
-          await txn.update(
+          batch.update(
             'favorite_folders',
             {'sort_order': item.sortOrder},
             where: 'id = ?',
             whereArgs: [item.id],
           );
         }
+        await batch.commit(noResult: true);
       });
     } on MissingPluginException {
       // 단위/위젯 테스트 환경에서 sqflite 플랫폼 채널이 없는 경우 무시
@@ -275,7 +267,11 @@ class FavoriteMealRepository {
     }
   }
 
-  Future<void> renameFolder(String folderId, String name) async {
+  Future<void> updateFolder(
+    String folderId, {
+    required String name,
+    required FavoriteFolderColor color,
+  }) async {
     final dbService = _resolvedDb;
     if (dbService == null) return;
 
@@ -283,7 +279,7 @@ class FavoriteMealRepository {
       final db = await dbService.database;
       await db.update(
         'favorite_folders',
-        {'name': name},
+        {'name': name, 'color': color.key},
         where: 'id = ?',
         whereArgs: [folderId],
       );
@@ -300,14 +296,16 @@ class FavoriteMealRepository {
     try {
       final db = await dbService.database;
       await db.transaction((txn) async {
+        final batch = txn.batch();
         for (final folder in folders) {
-          await txn.update(
+          batch.update(
             'favorite_folders',
             {'sort_order': folder.sortOrder},
             where: 'id = ?',
             whereArgs: [folder.id],
           );
         }
+        await batch.commit(noResult: true);
       });
     } on MissingPluginException {
       // 단위/위젯 테스트 환경에서 sqflite 플랫폼 채널이 없는 경우 무시

@@ -16,16 +16,19 @@ void main() {
   test('GeminiService는 200/400/404 응답에 따라 유효한 키와 운용 중인 모델 여부를 구분한다',
       () async {
     final validService = GeminiService(
-      httpGet: (_) async => GeminiHttpResponse(
-        statusCode: 200,
-        body: jsonEncode({
-          'name': 'models/gemini-2.5-flash',
-          'displayName': 'Gemini 2.5 Flash',
-          'inputTokenLimit': 1048576,
-          'outputTokenLimit': 65536,
-          'supportedGenerationMethods': ['generateContent'],
-        }),
-      ),
+      httpGet: (_, {headers = const {}}) async {
+        expect(headers['x-goog-api-key'], 'AIzaTestKey');
+        return GeminiHttpResponse(
+          statusCode: 200,
+          body: jsonEncode({
+            'name': 'models/gemini-2.5-flash',
+            'displayName': 'Gemini 2.5 Flash',
+            'inputTokenLimit': 1048576,
+            'outputTokenLimit': 65536,
+            'supportedGenerationMethods': ['generateContent'],
+          }),
+        );
+      },
     );
 
     final okResult = await validService.testConnection(
@@ -36,7 +39,7 @@ void main() {
     expect(okResult.detailLog, contains('Gemini 2.5 Flash'));
 
     final badKeyService = GeminiService(
-      httpGet: (_) async => GeminiHttpResponse(
+      httpGet: (_, {headers = const {}}) async => GeminiHttpResponse(
         statusCode: 400,
         body: jsonEncode({
           'error': {
@@ -55,7 +58,7 @@ void main() {
     expect(badKeyResult.detailLog, contains('API key not valid'));
 
     final badModelService = GeminiService(
-      httpGet: (_) async => GeminiHttpResponse(
+      httpGet: (_, {headers = const {}}) async => GeminiHttpResponse(
         statusCode: 404,
         body: jsonEncode({
           'error': {
@@ -85,11 +88,11 @@ void main() {
     final controller = GeminiSettingsController(
       preferences: prefs,
       geminiService: GeminiService(
-        httpGet: (_) async => GeminiHttpResponse(
+        httpGet: (_, {headers = const {}}) async => GeminiHttpResponse(
           statusCode: 200,
           body: jsonEncode({
-            'name': 'models/gemini-2.5-flash',
-            'displayName': 'Gemini 2.5 Flash',
+            'name': 'models/gemini-4-hydrogen',
+            'displayName': 'Gemini 4 Hydrogen',
             'inputTokenLimit': 1048576,
             'outputTokenLimit': 65536,
             'supportedGenerationMethods': ['generateContent'],
@@ -117,10 +120,12 @@ void main() {
       find.byKey(const Key('gemini_api_key_input')),
       'AIzaValidKey123',
     );
-    await tester.enterText(
-      find.byKey(const Key('gemini_model_input')),
-      'gemini-2.5-flash',
+    await tester.tap(find.byKey(const Key('gemini_model_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const Key('gemini_model_option_gemini-4-hydrogen')),
     );
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('gemini_test_btn')));
     await tester.pumpAndSettle();
 
@@ -130,7 +135,7 @@ void main() {
     expect(find.text('유효한 API 키 · 운용 중인 모델입니다'), findsWidgets);
     expect(find.byKey(const Key('plate_toast_capsule')), findsOneWidget);
     expect(
-      AppLogger.entries.any((e) => e.message.contains('Gemini 2.5 Flash')),
+      AppLogger.entries.any((e) => e.message.contains('Gemini 4 Hydrogen')),
       isTrue,
     );
     // 보안상 원본 API 키는 로그에 남지 않아야 함

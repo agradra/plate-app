@@ -1,0 +1,270 @@
+{
+  "defaultModelId": "gemini-3.1-flash-lite",
+  "models": [
+    {
+      "id": "gemini-4-neon",
+      "label": "Gemini 4 Neon",
+      "description": "차세대 플래그십 추론·멀티모달 모델",
+      "supportsWebSearch": true,
+      "thinkingType": "level",
+      "defaultThinkingId": "medium",
+      "thinkingOptions": [
+        {
+          "id": "low",
+          "label": "낮음",
+          "levelValue": "low"
+        },
+        {
+          "id": "medium",
+          "label": "중간",
+          "levelValue": "medium"
+        },
+        {
+          "id": "high",
+          "label": "높음",
+          "levelValue": "high"
+        },
+        {
+          "id": "xhigh",
+          "label": "최대",
+          "levelValue": "xhigh"
+        }
+      ]
+    },
+    {
+      "id": "gemini-helium",
+      "label": "Gemini Helium",
+      "description": "초고속·경량 차세대 모델",
+      "supportsWebSearch": true,
+      "thinkingType": "level",
+      "defaultThinkingId": "medium",
+      "thinkingOptions": [
+        {
+          "id": "low",
+          "label": "낮음",
+          "levelValue": "low"
+        },
+        {
+          "id": "medium",
+          "label": "중간",
+          "levelValue": "medium"
+        },
+        {
+          "id": "high",
+          "label": "높음",
+          "levelValue": "high"
+        },
+        {
+          "id": "xhigh",
+          "label": "최대",
+          "levelValue": "xhigh"
+        }
+      ]
+    },
+    {
+      "id": "gemini-4-hydrogen",
+      "label": "Gemini 4 Hydrogen",
+      "description": "속도와 정확도의 균형을 맞춘 범용 모델",
+      "supportsWebSearch": true,
+      "thinkingType": "level",
+      "defaultThinkingId": "medium",
+      "thinkingOptions": [
+        {
+          "id": "low",
+          "label": "낮음",
+          "levelValue": "low"
+        },
+        {
+          "id": "medium",
+          "label": "중간",
+          "levelValue": "medium"
+        },
+        {
+          "id": "high",
+          "label": "높음",
+          "levelValue": "high"
+        },
+        {
+          "id": "xhigh",
+          "label": "최대",
+          "levelValue": "xhigh"
+        }
+      ]
+    },
+    {
+      "id": "gemini-3.8-flash",
+      "label": "Gemini 3.8 Flash",
+      "description": "빠른 응답과 안정적인 분석의 Flash 모델",
+      "supportsWebSearch": true,
+      "thinkingType": "level",
+      "defaultThinkingId": "medium",
+      "thinkingOptions": [
+        {
+          "id": "minimal",
+          "label": "최소",
+          "levelValue": "minimal"
+        },
+        {
+          "id": "low",
+          "label": "낮음",
+          "levelValue": "low"
+        },
+        {
+          "id": "medium",
+          "label": "중간",
+          "levelValue": "medium"
+        },
+        {
+          "id": "high",
+          "label": "높음",
+          "levelValue": "high"
+        }
+      ]
+    },
+    {
+      "id": "gemini-3.6-flash",
+      "label": "Gemini 3.6 Flash",
+      "description": "일상 식단 분석에 적합한 고속 Flash 모델",
+      "supportsWebSearch": true,
+      "thinkingType": "level",
+      "defaultThinkingId": "medium",
+      "thinkingOptions": [
+        {
+          "id": "minimal",
+          "label": "최소",
+          "levelValue": "minimal"
+        },
+        {
+          "id": "low",
+          "label": "낮음",
+          "levelValue": "low"
+        },
+        {
+          "id": "medium",
+          "label": "중간",
+          "levelValue": "medium"
+        },
+        {
+          "id": "high",
+          "label": "높음",
+          "levelValue": "high"
+        }
+      ]
+    },
+    {
+      "id": "gemini-3.5-flash-lite",
+      "label": "Gemini 3.5 Flash-Lite",
+      "description": "가볍고 비용 효율적인 경량 모델",
+      "supportsWebSearch": true,
+      "thinkingType": "level",
+      "defaultThinkingId": "medium",
+      "thinkingOptions": [
+        {
+          "id": "minimal",
+          "label": "최소",
+          "levelValue": "minimal"
+        },
+        {
+          "id": "low",
+          "label": "낮음",
+          "levelValue": "low"
+        },
+        {
+          "id": "medium",
+          "label": "중간",
+          "levelValue": "medium"
+        },
+        {
+          "id": "high",
+          "label": "높음",
+          "levelValue": "high"
+        }
+      ]
+    },
+    {
+      "id": "gemini-3.1-flash-lite",
+      "label": "Gemini 3.1 Flash-Lite",
+      "description": "기본 권장 초경량·저비용 모델",
+      "supportsWebSearch": true,
+      "thinkingType": "level",
+      "defaultThinkingId": "medium",
+      "thinkingOptions": [
+        {
+          "id": "minimal",
+          "label": "최소",
+          "levelValue": "minimal"
+        },
+        {
+          "id": "low",
+          "label": "낮음",
+          "levelValue": "low"
+        },
+        {
+          "id": "medium",
+          "label": "중간",
+          "levelValue": "medium"
+        },
+        {
+          "id": "high",
+          "label": "높음",
+          "levelValue": "high"
+        }
+      ]
+    },
+    {
+      "id": "gemini-3.1-pro-preview",
+      "label": "Gemini 3.1 Pro",
+      "description": "복합 식단·정밀 추론용 Pro 프리뷰 모델",
+      "supportsWebSearch": true,
+      "thinkingType": "level",
+      "defaultThinkingId": "medium",
+      "thinkingOptions": [
+        {
+          "id": "low",
+          "label": "낮음",
+          "levelValue": "low"
+        },
+        {
+          "id": "medium",
+          "label": "중간",
+          "levelValue": "medium"
+        },
+        {
+          "id": "high",
+          "label": "높음",
+          "levelValue": "high"
+        }
+      ]
+    },
+    {
+      "id": "gemini-3-flash-preview",
+      "label": "Gemini 3 Flash",
+      "description": "Gemini 3 Flash 프리뷰 모델",
+      "supportsWebSearch": true,
+      "thinkingType": "level",
+      "defaultThinkingId": "medium",
+      "thinkingOptions": [
+        {
+          "id": "minimal",
+          "label": "최소",
+          "levelValue": "minimal"
+        },
+        {
+          "id": "low",
+          "label": "낮음",
+          "levelValue": "low"
+        },
+        {
+          "id": "medium",
+          "label": "중간",
+          "levelValue": "medium"
+        },
+        {
+          "id": "high",
+          "label": "높음",
+          "levelValue": "high"
+        }
+      ]
+    }
+  ]
+}

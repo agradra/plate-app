@@ -4,8 +4,6 @@ import '../../../theme/app_colors.dart';
 import '../../../theme/app_motion.dart';
 import 'animated_icon_controller.dart';
 
-typedef SmartphoneIconController = AnimatedIconController;
-
 /// Lucide Smartphone SVG 패스 + 진동(buzz)/도트 펄스 + 활성화 시 화면 켜짐 디자인 전환 컴포넌트
 class SmartphoneIcon extends StatefulWidget {
   const SmartphoneIcon({
@@ -25,7 +23,7 @@ class SmartphoneIcon extends StatefulWidget {
   final bool isAnimated;
   final bool isActive;
   final bool animateOnHover;
-  final SmartphoneIconController? controller;
+  final AnimatedIconController? controller;
 
   @override
   State<SmartphoneIcon> createState() => _SmartphoneIconState();
@@ -131,7 +129,7 @@ class _SmartphoneIconState extends State<SmartphoneIcon>
       ),
     ]).animate(_dotController);
 
-    widget.controller?.attach(_start, _stop);
+    widget.controller?.attach(_start);
     _repaintListenable = Listenable.merge([
       _buzzController,
       _dotController,
@@ -146,7 +144,7 @@ class _SmartphoneIconState extends State<SmartphoneIcon>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller?.detach(_start);
-      widget.controller?.attach(_start, _stop);
+      widget.controller?.attach(_start);
     }
     if (oldWidget.isActive != widget.isActive) {
       final disableAnimations =
@@ -166,11 +164,6 @@ class _SmartphoneIconState extends State<SmartphoneIcon>
     if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) return;
     _buzzController.forward(from: 0);
     _dotController.forward(from: 0);
-  }
-
-  void _stop() {
-    _buzzController.reset();
-    _dotController.reset();
   }
 
   @override

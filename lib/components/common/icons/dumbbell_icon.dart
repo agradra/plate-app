@@ -105,7 +105,7 @@ class _DumbbellIconState extends State<DumbbellIcon>
       ),
     ]).animate(_controller);
 
-    widget.controller?.attach(_start, _stop);
+    widget.controller?.attach(_start);
     _repaintListenable = Listenable.merge([_controller, _activeController]);
   }
 
@@ -116,7 +116,7 @@ class _DumbbellIconState extends State<DumbbellIcon>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller?.detach(_start);
-      widget.controller?.attach(_start, _stop);
+      widget.controller?.attach(_start);
     }
     if (oldWidget.isActive != widget.isActive) {
       final disableAnimations =
@@ -135,10 +135,6 @@ class _DumbbellIconState extends State<DumbbellIcon>
     if (!widget.isAnimated) return;
     if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) return;
     _controller.forward(from: 0);
-  }
-
-  void _stop() {
-    _controller.reset();
   }
 
   @override

@@ -3,6 +3,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:plate_app/app.dart';
 import 'package:plate_app/components/common/plate_popup.dart';
 import 'package:plate_app/components/common/plate_side_popup.dart';
+import 'package:plate_app/components/diet/meal_action_popup.dart';
+import 'package:plate_app/models/diet_settings.dart';
+import 'package:plate_app/models/meal_entry.dart';
 import 'package:plate_app/state/popup_controller.dart';
 import 'package:plate_app/tabs/diet_tab.dart';
 import 'package:plate_app/theme/app_spacing.dart';
@@ -141,7 +144,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const Key('plate_popup_drag_handle')), findsOneWidget);
+    expect(find.byKey(const Key('plate_popup_drag_handle')), findsNothing);
 
     // 좌측 X 버튼과 중앙 정렬 제목 확인
     final closeCenter =
@@ -278,5 +281,215 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('하단 본문'), findsNothing);
+  });
+
+  testWidgets('팝업 내 아래로 스크롤 가능하면 스크롤 시 전체화면으로 확장되고, 스크롤 불가 시 확장되지 않는다',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.padding = const FakeViewPadding(top: 40);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(const PlateApp());
+    await tester.pumpAndSettle();
+
+    final dietContext = tester.element(find.byType(DietTab));
+
+    // 1. 데이터가 적은(스크롤 불가) 팝업: 위로 드래그해도 확장되지 않음
+    PlatePopupScope.of(dietContext).open(
+      PlatePopupRequest(
+        heightFactor: 0.5,
+        title: '짧은 목록',
+        builder: (_, _) => ListView(
+          children: const [
+            SizedBox(height: 60, child: Center(child: Text('단일 항목'))),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final shortInitialHeight =
+        tester.getSize(find.byKey(const Key('plate_popup_sheet'))).height;
+    await tester.drag(find.text('단일 항목'), const Offset(0, -180));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getSize(find.byKey(const Key('plate_popup_sheet'))).height,
+      closeTo(shortInitialHeight, 1.0),
+    );
+
+    await tester.tap(find.byKey(const Key('plate_popup_close')));
+    await tester.pumpAndSettle();
+
+    // 2. 데이터가 많은(스크롤 가능) 팝업: 아래로 스크롤 시 상태바 직전 최대 높이로 자동 확장
+    PlatePopupScope.of(dietContext).open(
+      PlatePopupRequest(
+        heightFactor: 0.5,
+        title: '긴 목록',
+        builder: (_, _) => ListView.builder(
+          itemCount: 30,
+          itemBuilder: (_, index) => SizedBox(
+            height: 56,
+            child: Center(child: Text('항목 $index')),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.drag(find.text('항목 2'), const Offset(0, -240));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getSize(find.byKey(const Key('plate_popup_sheet'))).height,
+      closeTo(740, 1.0),
+    );
+    expect(
+      tester.getRect(find.byKey(const Key('plate_popup_sheet'))).top,
+      closeTo(40, 1.0),
+    );
+  });
+
+  testWidgets('팝업 내 상단 끝에서 위로 스크롤 시도하면 아래로 내려가며 닫힌다', (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.padding = const FakeViewPadding(top: 40);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(const PlateApp());
+    await tester.pumpAndSettle();
+
+    final dietContext = tester.element(find.byType(DietTab));
+    PlatePopupScope.of(dietContext).open(
+      PlatePopupRequest(
+        heightFactor: 0.5,
+        title: '상단 스크롤 닫기',
+        builder: (_, _) => ListView.builder(
+          itemCount: 30,
+          itemBuilder: (_, index) => SizedBox(
+            height: 56,
+            child: Center(child: Text('목록 $index')),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 스크롤이 최상단(pixels == 0)인 상태에서 아래로 드래그 -> 팝업이 닫힘
+    await tester.drag(find.text('목록 1'), const Offset(0, 260));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('plate_popup_sheet')), findsNothing);
+    expect(find.text('목록 1'), findsNothing);
+  });
+
+  testWidgets('팝업 확장 중 내부 스크롤 오프셋이 보정되어 블럭이 손가락과 1:1 속도로 이동한다',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.padding = const FakeViewPadding(top: 40);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(const PlateApp());
+    await tester.pumpAndSettle();
+
+    final scrollController = ScrollController();
+    addTearDown(scrollController.dispose);
+
+    final dietContext = tester.element(find.byType(DietTab));
+    PlatePopupScope.of(dietContext).open(
+      PlatePopupRequest(
+        heightFactor: 0.5,
+        title: '확장 속도 테스트',
+        builder: (_, _) => ListView.builder(
+          controller: scrollController,
+          itemCount: 30,
+          itemBuilder: (_, index) => SizedBox(
+            height: 56,
+            child: Center(child: Text('속도 항목 $index')),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final initialSheetHeight =
+        tester.getSize(find.byKey(const Key('plate_popup_sheet'))).height;
+
+    final gesture =
+        await tester.startGesture(tester.getCenter(find.text('속도 항목 1')));
+    // 터치 슬롭을 먼저 넘겨 스크롤 드래그를 시작한 뒤 100px 이동 측정
+    await gesture.moveBy(const Offset(0, -24));
+    await tester.pump();
+    final baseSheetHeight =
+        tester.getSize(find.byKey(const Key('plate_popup_sheet'))).height;
+    final baseItemTop = tester.getTopLeft(find.text('속도 항목 1')).dy;
+
+    await gesture.moveBy(const Offset(0, -100));
+    await tester.pump();
+
+    final movedSheetHeight =
+        tester.getSize(find.byKey(const Key('plate_popup_sheet'))).height;
+    final movedItemTop = tester.getTopLeft(find.text('속도 항목 1')).dy;
+    final sheetGrow = movedSheetHeight - baseSheetHeight;
+    final itemShiftUp = baseItemTop - movedItemTop;
+
+    // 100px 이동 시 팝업도 약 100px 커지고 내부 오프셋은 0 근처로 보정되어 블럭이 1:1 속도로 이동
+    expect(movedSheetHeight, greaterThan(initialSheetHeight + 40));
+    expect(sheetGrow, closeTo(100.0, 2.0));
+    expect(scrollController.offset, closeTo(0.0, 2.0));
+    expect(itemShiftUp, closeTo(sheetGrow, 2.0));
+
+    await gesture.up();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('MealActionPopup(fitContent+Clamping) 본문을 아래로 드래그하면 팝업이 닫힌다',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.padding = const FakeViewPadding(top: 40);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(const PlateApp());
+    await tester.pumpAndSettle();
+
+    final entry = MealEntry(
+      id: 'action_close_1',
+      date: '2026-12-20',
+      name: '닭가슴살 도시락',
+      calories: 420,
+      carbs: 40,
+      protein: 35,
+      fat: 12,
+      loggedAt: DateTime(2026, 12, 20, 12, 30),
+    );
+
+    final dietContext = tester.element(find.byType(DietTab));
+    PlatePopupScope.of(dietContext).open(
+      PlatePopupRequest(
+        fitContent: true,
+        allowExpand: false,
+        title: entry.name,
+        builder: (_, close) => MealActionPopup(
+          entry: entry,
+          settings: DietSettings(),
+          onEdit: () {},
+          onDelete: () {},
+          onAddToFavorites: () async {},
+          onAddToDiet: () async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('meal_action_nutrition_table')), findsOneWidget);
+
+    await tester.drag(
+      find.byKey(const Key('meal_action_nutrition_table')),
+      const Offset(0, 220),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('plate_popup_sheet')), findsNothing);
+    expect(find.byKey(const Key('meal_action_nutrition_table')), findsNothing);
   });
 }

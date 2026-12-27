@@ -24,6 +24,7 @@ class FavoriteRootSection extends StatelessWidget {
     required this.dropTargetIndex,
     required this.folderDropTargetIndex,
     required this.draggedItemHeight,
+    this.bottomPadding = AppSpacing.md,
     required this.buildFolderTile,
     required this.buildMealTile,
   });
@@ -38,6 +39,7 @@ class FavoriteRootSection extends StatelessWidget {
   final int? dropTargetIndex;
   final int? folderDropTargetIndex;
   final double draggedItemHeight;
+  final double bottomPadding;
   final Widget Function(FavoriteFolder folder, BorderRadius borderRadius)
       buildFolderTile;
   final Widget Function(FavoriteMeal meal, BorderRadius borderRadius)
@@ -46,14 +48,17 @@ class FavoriteRootSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (folders.isEmpty && rootFavorites.isEmpty) {
-      return const PlateEmptyState(
-        key: Key('favorite_empty_state'),
-        icon: BookmarkOffIcon(
-          size: 40,
-          strokeWidth: 1.75,
-          color: AppColors.borderStrong,
+      return Padding(
+        padding: EdgeInsets.only(bottom: bottomPadding),
+        child: const PlateEmptyState(
+          key: Key('favorite_empty_state'),
+          icon: BookmarkOffIcon(
+            size: 40,
+            strokeWidth: 1.75,
+            color: AppColors.borderStrong,
+          ),
+          message: '저장된 즐겨찾기가 없습니다',
         ),
-        message: '저장된 즐겨찾기가 없습니다',
       );
     }
 
@@ -74,67 +79,77 @@ class FavoriteRootSection extends StatelessWidget {
     }
 
     final totalCount = folders.length + rootFavorites.length;
-    return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(
-        AppSpacing.md,
-        AppSpacing.sm,
-        AppSpacing.md,
-        AppSpacing.md,
-      ),
-      itemCount: totalCount,
-      itemBuilder: (context, index) {
-        final radius = AppSpacing.bentoListRadius(index, totalCount);
-        if (index < folders.length) {
-          final folder = folders[index];
-          final isDraggedOut =
-              isDraggingFolder && folder.id == draggingFolderId;
-          final remIdx = remainingFolderIndexById[folder.id];
-          final isLastFolder = index == folders.length - 1;
-          final isLastRemainingFolder = remIdx != null && remIdx == fCursor - 1;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        ListView.builder(
+          padding: EdgeInsets.fromLTRB(
+            AppSpacing.md,
+            AppSpacing.md,
+            AppSpacing.md,
+            bottomPadding,
+          ),
+          itemCount: totalCount,
+          itemBuilder: (context, index) {
+            final radius = AppSpacing.bentoListRadius(index, totalCount);
+            if (index < folders.length) {
+              final folder = folders[index];
+              final isDraggedOut =
+                  isDraggingFolder && folder.id == draggingFolderId;
+              final slot = _resolveDragSlotVisibility(
+                enabled: isDraggingFolder,
+                remainingIndex: remainingFolderIndexById[folder.id],
+                remainingCount: fCursor,
+                dropTargetIndex: folderDropTargetIndex,
+                isLastItem: index == folders.length - 1,
+              );
 
-          final showSlotBefore = isDraggingFolder &&
-              remIdx != null &&
-              folderDropTargetIndex == remIdx;
-          final showSlotAfter = isDraggingFolder &&
-              ((isLastRemainingFolder && folderDropTargetIndex == fCursor) ||
-                  (fCursor == 0 && isLastFolder));
+              return _ReorderableBentoSlot(
+                isDraggedOut: isDraggedOut,
+                hasBottomGap: index < totalCount - 1,
+                showSlotBefore: slot.before,
+                showSlotAfter: slot.after,
+                slotHeight: draggedItemHeight,
+                borderRadius: radius,
+                child: buildFolderTile(folder, radius),
+              );
+            }
 
-          return _ReorderableBentoSlot(
-            isDraggedOut: isDraggedOut,
-            hasBottomGap: index < totalCount - 1,
-            showSlotBefore: showSlotBefore,
-            showSlotAfter: showSlotAfter,
-            slotHeight: draggedItemHeight,
-            borderRadius: radius,
-            child: buildFolderTile(folder, radius),
-          );
-        }
+            final mealIndex = index - folders.length;
+            final fav = rootFavorites[mealIndex];
+            final isDraggedOut =
+                isDraggingMeal && draggingIds.contains(fav.id);
+            final slot = _resolveDragSlotVisibility(
+              enabled: isDraggingMeal && hoveredFolderId == null,
+              remainingIndex: remainingMealIndexById[fav.id],
+              remainingCount: mCursor,
+              dropTargetIndex: dropTargetIndex,
+              isLastItem: mealIndex == rootFavorites.length - 1,
+            );
 
-        final mealIndex = index - folders.length;
-        final fav = rootFavorites[mealIndex];
-        final isDraggedOut = isDraggingMeal && draggingIds.contains(fav.id);
-        final remIdx = remainingMealIndexById[fav.id];
-        final isLastMeal = mealIndex == rootFavorites.length - 1;
-        final isLastRemainingMeal = remIdx != null && remIdx == mCursor - 1;
-        final showSlotBefore = isDraggingMeal &&
-            hoveredFolderId == null &&
-            remIdx != null &&
-            dropTargetIndex == remIdx;
-        final showSlotAfter = isDraggingMeal &&
-            hoveredFolderId == null &&
-            ((isLastRemainingMeal && dropTargetIndex == mCursor) ||
-                (mCursor == 0 && isLastMeal));
-
-        return _ReorderableBentoSlot(
-          isDraggedOut: isDraggedOut,
-          hasBottomGap: index < totalCount - 1,
-          showSlotBefore: showSlotBefore,
-          showSlotAfter: showSlotAfter,
-          slotHeight: draggedItemHeight,
-          borderRadius: radius,
-          child: buildMealTile(fav, radius),
-        );
-      },
+            return _ReorderableBentoSlot(
+              isDraggedOut: isDraggedOut,
+              hasBottomGap: index < totalCount - 1,
+              showSlotBefore: slot.before,
+              showSlotAfter: slot.after,
+              slotHeight: draggedItemHeight,
+              borderRadius: radius,
+              child: buildMealTile(fav, radius),
+            );
+          },
+        ),
+        const Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: PlateEdgeFadeMask(
+            key: Key('favorite_root_top_fade'),
+            color: AppColors.surface,
+            height: 24,
+            fromTop: true,
+          ),
+        ),
+      ],
     );
   }
 }
@@ -151,6 +166,7 @@ class FavoriteFolderSection extends StatelessWidget {
     required this.draggingIds,
     required this.dropTargetIndex,
     required this.draggedItemHeight,
+    this.bottomPadding = AppSpacing.md,
     required this.onCloseFolder,
     required this.buildMealTile,
   });
@@ -163,6 +179,7 @@ class FavoriteFolderSection extends StatelessWidget {
   final Set<String> draggingIds;
   final int? dropTargetIndex;
   final double draggedItemHeight;
+  final double bottomPadding;
   final VoidCallback onCloseFolder;
   final Widget Function(FavoriteMeal meal, BorderRadius borderRadius)
       buildMealTile;
@@ -177,117 +194,142 @@ class FavoriteFolderSection extends StatelessWidget {
       }
     }
 
-    return Column(
+    return Stack(
+      fit: StackFit.expand,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(
-            AppSpacing.md,
-            AppSpacing.xs,
-            AppSpacing.md,
-            AppSpacing.xs,
+        if (items.isEmpty && !isDraggingMealInFolder)
+          Padding(
+            padding: EdgeInsets.fromLTRB(0, 56, 0, bottomPadding),
+            child: const PlateEmptyState(
+              key: Key('favorite_folder_empty_state'),
+              icon: BookmarkOffIcon(
+                size: 40,
+                strokeWidth: 1.75,
+                color: AppColors.borderStrong,
+              ),
+              message: '폴더에 저장된 즐겨찾기가 없습니다',
+            ),
+          )
+        else
+          ListView.builder(
+            padding: EdgeInsets.fromLTRB(
+              AppSpacing.md,
+              56 + AppSpacing.xs,
+              AppSpacing.md,
+              bottomPadding,
+            ),
+            itemCount: items.length,
+            itemBuilder: (context, index) {
+              final fav = items[index];
+              final radius = AppSpacing.bentoListRadius(index, items.length);
+              final isDraggedOut =
+                  isDraggingMealInFolder && draggingIds.contains(fav.id);
+              final slot = _resolveDragSlotVisibility(
+                enabled: isDraggingMealInFolder && !isHoveringFolderOut,
+                remainingIndex: remainingIndexById[fav.id],
+                remainingCount: mCursor,
+                dropTargetIndex: dropTargetIndex,
+                isLastItem: index == items.length - 1,
+              );
+
+              return _ReorderableBentoSlot(
+                isDraggedOut: isDraggedOut,
+                hasBottomGap: index < items.length - 1,
+                showSlotBefore: slot.before,
+                showSlotAfter: slot.after,
+                slotHeight: draggedItemHeight,
+                borderRadius: radius,
+                child: buildMealTile(fav, radius),
+              );
+            },
           ),
-          child: GestureDetector(
-            key: const Key('favorite_folder_back_btn'),
-            behavior: HitTestBehavior.opaque,
-            onTap: onCloseFolder,
-            child: AnimatedContainer(
-              key: folderHeaderKey,
-              duration: AppMotion.fast,
-              curve: AppMotion.standardCurve,
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.md2,
-                vertical: 10,
-              ),
-              decoration: BoxDecoration(
-                color: isHoveringFolderOut
-                    ? AppColors.surfaceSubtle
-                    : AppColors.surfaceElevated,
-                borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
-                border: isHoveringFolderOut
-                    ? Border.all(color: AppColors.primary, width: 1.5)
-                    : null,
-              ),
-              child: Row(
-                children: [
-                  const Icon(
-                    Icons.chevron_left_rounded,
-                    size: 20,
-                    color: AppColors.textPrimary,
-                  ),
-                  const SizedBox(width: AppSpacing.xs),
-                  Expanded(
-                    child: Text(
-                      folder.name,
-                      style: AppTypography.label,
-                      overflow: TextOverflow.ellipsis,
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: PlateEdgeFadeMask(
+            key: const Key('favorite_folder_top_fade'),
+            color: AppColors.surface,
+            height: 56 + 18,
+            fromTop: true,
+            colors: [
+              AppColors.surface,
+              AppColors.surface.withValues(alpha: 0.84),
+              AppColors.surface.withValues(alpha: 0.0),
+            ],
+            stops: const [0.0, 0.62, 1.0],
+          ),
+        ),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.md,
+              AppSpacing.xs,
+              AppSpacing.md,
+              AppSpacing.xs,
+            ),
+            child: GestureDetector(
+              key: const Key('favorite_folder_back_btn'),
+              behavior: HitTestBehavior.opaque,
+              onTap: onCloseFolder,
+              child: AnimatedContainer(
+                key: folderHeaderKey,
+                duration: AppMotion.fast,
+                curve: AppMotion.standardCurve,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.md2,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: isHoveringFolderOut
+                      ? AppColors.surfaceSubtle
+                      : AppColors.surfaceElevated,
+                  borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+                  border: isHoveringFolderOut
+                      ? Border.all(color: AppColors.primary, width: 1.5)
+                      : null,
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.chevron_left_rounded,
+                      size: 20,
+                      color: AppColors.textPrimary,
                     ),
-                  ),
-                  Text(
-                    isHoveringFolderOut ? '바깥으로 이동' : '${items.length}개',
-                    style: AppTypography.caption.copyWith(
-                      color: isHoveringFolderOut
-                          ? AppColors.textPrimary
-                          : AppColors.textSecondary,
-                      fontWeight: isHoveringFolderOut
-                          ? FontWeight.w700
-                          : FontWeight.w500,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+                    const SizedBox(width: AppSpacing.xs),
+                    Icon(
+                      Icons.folder_rounded,
+                      size: 16,
+                      color: folder.color.color,
                     ),
-                  ),
-                ],
+                    const SizedBox(width: AppSpacing.xs2),
+                    Expanded(
+                      child: Text(
+                        folder.name,
+                        style: AppTypography.label,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    Text(
+                      isHoveringFolderOut ? '바깥으로 이동' : '${items.length}개',
+                      style: AppTypography.caption.copyWith(
+                        color: isHoveringFolderOut
+                            ? AppColors.textPrimary
+                            : AppColors.textSecondary,
+                        fontWeight: isHoveringFolderOut
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
-        ),
-        Expanded(
-          child: items.isEmpty && !isDraggingMealInFolder
-              ? const PlateEmptyState(
-                  key: Key('favorite_folder_empty_state'),
-                  icon: BookmarkOffIcon(
-                    size: 40,
-                    strokeWidth: 1.75,
-                    color: AppColors.borderStrong,
-                  ),
-                  message: '폴더에 저장된 즐겨찾기가 없습니다',
-                )
-              : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(
-                    AppSpacing.md,
-                    AppSpacing.xs,
-                    AppSpacing.md,
-                    AppSpacing.md,
-                  ),
-                  itemCount: items.length,
-                  itemBuilder: (context, index) {
-                    final fav = items[index];
-                    final radius =
-                        AppSpacing.bentoListRadius(index, items.length);
-                    final isDraggedOut =
-                        isDraggingMealInFolder && draggingIds.contains(fav.id);
-                    final remIdx = remainingIndexById[fav.id];
-                    final isLast = index == items.length - 1;
-                    final isLastRemaining =
-                        remIdx != null && remIdx == mCursor - 1;
-                    final showSlotBefore = isDraggingMealInFolder &&
-                        !isHoveringFolderOut &&
-                        remIdx != null &&
-                        dropTargetIndex == remIdx;
-                    final showSlotAfter = isDraggingMealInFolder &&
-                        !isHoveringFolderOut &&
-                        ((isLastRemaining && dropTargetIndex == mCursor) ||
-                            (mCursor == 0 && isLast));
-
-                    return _ReorderableBentoSlot(
-                      isDraggedOut: isDraggedOut,
-                      hasBottomGap: index < items.length - 1,
-                      showSlotBefore: showSlotBefore,
-                      showSlotAfter: showSlotAfter,
-                      slotHeight: draggedItemHeight,
-                      borderRadius: radius,
-                      child: buildMealTile(fav, radius),
-                    );
-                  },
-                ),
         ),
       ],
     );
@@ -340,4 +382,21 @@ class _ReorderableBentoSlot extends StatelessWidget {
       ],
     );
   }
+}
+
+({bool before, bool after}) _resolveDragSlotVisibility({
+  required bool enabled,
+  required int? remainingIndex,
+  required int remainingCount,
+  required int? dropTargetIndex,
+  required bool isLastItem,
+}) {
+  if (!enabled) return (before: false, after: false);
+  final isLastRemaining =
+      remainingIndex != null && remainingIndex == remainingCount - 1;
+  final showBefore =
+      remainingIndex != null && dropTargetIndex == remainingIndex;
+  final showAfter = (isLastRemaining && dropTargetIndex == remainingCount) ||
+      (remainingCount == 0 && isLastItem);
+  return (before: showBefore, after: showAfter);
 }

@@ -4,12 +4,15 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:plate_app/components/common/plate_toast.dart';
+import 'package:plate_app/components/diet/nutrient_form_grid.dart';
+import 'package:plate_app/models/ai_meal_models.dart';
 import 'package:plate_app/models/daily_record.dart';
 import 'package:plate_app/models/diet_settings.dart';
 import 'package:plate_app/models/favorite_folder.dart';
 import 'package:plate_app/models/favorite_meal.dart';
 import 'package:plate_app/models/meal_entry.dart';
 import 'package:plate_app/models/meal_nutrition.dart';
+import 'package:plate_app/models/nutrient_type.dart';
 import 'package:plate_app/services/database_service.dart';
 import 'package:plate_app/services/diet_backup_service.dart';
 import 'package:plate_app/services/diet_repository.dart';
@@ -115,8 +118,42 @@ class _ThrowingFavoriteRepository extends FavoriteMealRepository {
   }
 }
 
+class _FakeBatch implements Batch {
+  _FakeBatch(this._txn);
+
+  final _FakeTransaction _txn;
+  final List<({String table, Map<String, Object?> values})> _pending = [];
+
+  @override
+  void insert(
+    String table,
+    Map<String, Object?> values, {
+    String? nullColumnHack,
+    ConflictAlgorithm? conflictAlgorithm,
+  }) {
+    _pending.add((table: table, values: Map<String, Object?>.from(values)));
+  }
+
+  @override
+  Future<List<Object?>> commit({
+    bool? exclusive,
+    bool? noResult,
+    bool? continueOnError,
+  }) async {
+    _txn.inserts.addAll(_pending);
+    _pending.clear();
+    return const [];
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _FakeTransaction implements Transaction {
   final List<({String table, Map<String, Object?> values})> inserts = [];
+
+  @override
+  Batch batch() => _FakeBatch(this);
 
   @override
   Future<int> delete(
@@ -228,6 +265,92 @@ void main() {
     expect(MealNutrition.isValidIsoDate('2025-02-29'), isFalse);
     expect(MealNutrition.isValidIsoDate('2026-13-01'), isFalse);
     expect(MealNutrition.isValidIsoDate('not-a-date'), isFalse);
+
+    // 칼로리는 정수, 8대 영양소는 소수점 첫째 자리로 반올림 저장
+    const precise = MealNutrition(
+      calories: 412.6,
+      carbs: 12.34,
+      sugar: 3.55,
+      protein: 20.06,
+      fat: 0.46,
+      saturatedFat: 0.14,
+      transFat: 0.05,
+      sodium: 123.45,
+      cholesterol: 15.66,
+    );
+    final rounded = precise.sanitized();
+    expect(rounded.calories, 413.0);
+    expect(rounded.carbs, 12.3);
+    expect(rounded.sugar, 3.6);
+    expect(rounded.protein, 20.1);
+    expect(rounded.fat, 0.5);
+    expect(rounded.saturatedFat, 0.1);
+    expect(rounded.transFat, 0.1);
+    expect(rounded.sodium, 123.5);
+    expect(rounded.cholesterol, 15.7);
+
+    // AI JSON 파싱 시에도 칼로리는 정수, 영양소는 소수점 첫째 자리로 반올림
+    final draft = AiMealDraft.fromAiJson(
+      {
+        'name': '테스트 음식',
+        'calories': 412.6,
+        'carbs': 12.34,
+        'fat': 0.46,
+        'sodium': 123.45,
+      },
+      'ai_test_1',
+    );
+    expect(draft.calories, 413.0);
+    expect(draft.carbs, 12.3);
+    expect(draft.fat, 0.5);
+    expect(draft.sodium, 123.5);
+
+    // 포매터: 칼로리는 정수만 허용, 영양소는 소수점 첫째 자리까지만 허용
+    expect(
+      BoundedDecimalTextInputFormatter.calories
+          .formatEditUpdate(
+            const TextEditingValue(text: '120'),
+            const TextEditingValue(text: '120.5'),
+          )
+          .text,
+      '120',
+    );
+    expect(
+      BoundedDecimalTextInputFormatter.calories
+          .formatEditUpdate(
+            const TextEditingValue(text: '12'),
+            const TextEditingValue(text: '120'),
+          )
+          .text,
+      '120',
+    );
+    expect(
+      BoundedDecimalTextInputFormatter.macroGrams
+          .formatEditUpdate(
+            const TextEditingValue(text: '0.'),
+            const TextEditingValue(text: '0.5'),
+          )
+          .text,
+      '0.5',
+    );
+    expect(
+      BoundedDecimalTextInputFormatter.macroGrams
+          .formatEditUpdate(
+            const TextEditingValue(text: '0.5'),
+            const TextEditingValue(text: '0.55'),
+          )
+          .text,
+      '0.5',
+    );
+
+    // 표 포맷터: 모든 영양소에 소수점 첫째 자리 표시(정수는 .0 생략)
+    expect(NutrientFormatter.formatWithUnit(NutrientType.fat, 0.5), '0.5g');
+    expect(NutrientFormatter.formatWithUnit(NutrientType.carbs, 12.3), '12.3g');
+    expect(NutrientFormatter.formatWithUnit(NutrientType.fat, 1.0), '1g');
+    expect(
+      NutrientFormatter.formatWithUnit(NutrientType.sodium, 123.5),
+      '123.5mg',
+    );
   });
 
   test('DietSettingsController.replaceSettings는 비정상 설정값을 정규화한다', () async {
@@ -235,14 +358,8 @@ void main() {
     addTearDown(controller.dispose);
 
     final invalid = DietSettings(
-      targetCalories: 999999,
-      carbsPercent: 80,
-      proteinPercent: 80,
-      fatPercent: 80,
-      tolerancePercent: 40,
-      warningPercent: 10,
-      saturatedPercentOfFat: 90,
-      transPercentOfFat: 30,
+      minCalories: 999999,
+      maxCalories: 999999,
       resetHour: 99,
       resetMinute: -5,
       enabledNutrients: const {},
@@ -250,12 +367,8 @@ void main() {
 
     await controller.replaceSettings(invalid);
     final saved = controller.settings;
-    expect(saved.targetCalories, 20000);
-    expect(saved.carbsPercent + saved.proteinPercent + saved.fatPercent, 100);
-    expect(saved.warningPercent, 10);
-    expect(saved.tolerancePercent, 10);
-    expect(saved.saturatedPercentOfFat, 90);
-    expect(saved.transPercentOfFat, 10);
+    expect(saved.maxCalories, DietSettings.maxCaloriesLimit);
+    expect(saved.minCalories, lessThanOrEqualTo(saved.maxCalories));
     expect(saved.resetHour, 23);
     expect(saved.resetMinute, 0);
     expect(saved.enabledNutrients, DietSettings.detailedNutrients);
@@ -268,6 +381,7 @@ void main() {
     const backup = DietBackupService();
 
     final payload = jsonEncode({
+      'schemaVersion': DietBackupService.schemaVersion,
       'currentSettings': DietSettings().toJson(),
       'dailyRecords': [
         {
@@ -457,7 +571,7 @@ void main() {
 
   test('DietLogController.syncLiveSettings는 오늘 스냅샷을 갱신하고 과거 날짜 스냅샷은 보존한다',
       () async {
-    final initialSettings = DietSettings(targetCalories: 2000);
+    final initialSettings = DietSettings(minCalories: 2000, maxCalories: 2000);
     final today = initialSettings.resolveLogicalDate(DateTime.now());
     final repo = _RecordingSnapshotDietRepository();
     final controller = DietLogController(
@@ -473,17 +587,18 @@ void main() {
       nutrition: const MealNutrition(calories: 400),
       currentSettings: initialSettings,
     );
-    final updatedSettings = initialSettings.copyWith(targetCalories: 2400);
+    final updatedSettings =
+        initialSettings.copyWith(minCalories: 2400, maxCalories: 2400);
     await controller.syncLiveSettings(updatedSettings);
 
-    expect(controller.activeSettings.targetCalories, 2400);
+    expect(controller.activeSettings.maxCalories, 2400);
     expect(
-      controller.summaryForDate(today, updatedSettings).settingsSnapshot.targetCalories,
+      controller.summaryForDate(today, updatedSettings).settingsSnapshot.maxCalories,
       2400,
     );
     expect(repo.snapshotUpdates.length, 1);
     expect(repo.snapshotUpdates.last.date, today);
-    expect(repo.snapshotUpdates.last.settings.targetCalories, 2400);
+    expect(repo.snapshotUpdates.last.settings.maxCalories, 2400);
 
     // 2. 과거 날짜로 이동해 식단 추가 후 설정 변경 -> 과거 날짜 스냅샷은 유지, 오늘 스냅샷만 갱신
     await controller.loadDate('2026-01-01', initialSettings);
@@ -492,17 +607,74 @@ void main() {
       nutrition: const MealNutrition(calories: 500),
       currentSettings: initialSettings,
     );
-    final updatedSettings2 = initialSettings.copyWith(targetCalories: 1800);
+    final updatedSettings2 =
+        initialSettings.copyWith(minCalories: 1800, maxCalories: 1800);
     await controller.syncLiveSettings(updatedSettings2);
 
-    expect(controller.activeSettings.targetCalories, 2000);
+    expect(controller.activeSettings.maxCalories, 2000);
     expect(
-      controller.summaryForDate(today, updatedSettings2).settingsSnapshot.targetCalories,
+      controller.summaryForDate(today, updatedSettings2).settingsSnapshot.maxCalories,
       1800,
     );
     expect(repo.snapshotUpdates.length, 2);
     expect(repo.snapshotUpdates.last.date, today);
-    expect(repo.snapshotUpdates.last.settings.targetCalories, 1800);
+    expect(repo.snapshotUpdates.last.settings.maxCalories, 1800);
+  });
+
+  test('BoundedDecimalTextInputFormatter는 상한값·소수점 자릿수·정수 모드를 실시간으로 제한한다', () {
+    final decimalFormatter = BoundedDecimalTextInputFormatter(
+      maxValue: 500,
+      maxDecimalPlaces: 1,
+    );
+    const oldVal = TextEditingValue(text: '120');
+
+    expect(
+      decimalFormatter
+          .formatEditUpdate(oldVal, const TextEditingValue(text: '500'))
+          .text,
+      '500',
+    );
+    expect(
+      decimalFormatter
+          .formatEditUpdate(oldVal, const TextEditingValue(text: '500.1'))
+          .text,
+      '120',
+    );
+    expect(
+      decimalFormatter
+          .formatEditUpdate(oldVal, const TextEditingValue(text: '12.34'))
+          .text,
+      '120',
+    );
+    expect(
+      decimalFormatter
+          .formatEditUpdate(oldVal, const TextEditingValue(text: ''))
+          .text,
+      '',
+    );
+
+    final intFormatter = BoundedDecimalTextInputFormatter(
+      maxValue: 100,
+      maxDecimalPlaces: 0,
+    );
+    expect(
+      intFormatter
+          .formatEditUpdate(
+            const TextEditingValue(text: '50'),
+            const TextEditingValue(text: '50.5'),
+          )
+          .text,
+      '50',
+    );
+    expect(
+      intFormatter
+          .formatEditUpdate(
+            const TextEditingValue(text: '50'),
+            const TextEditingValue(text: '101'),
+          )
+          .text,
+      '50',
+    );
   });
 }
 

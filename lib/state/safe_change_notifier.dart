@@ -1,4 +1,4 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
 
 /// `dispose()` 이후 비동기 콜백에서 `notifyListeners()` 호출로 인한 예외를 방지하는 믹스인
 mixin SafeChangeNotifier on ChangeNotifier {

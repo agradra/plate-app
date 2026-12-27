@@ -15,6 +15,7 @@ import '../../theme/app_colors.dart';
 import '../../theme/app_motion.dart';
 import '../../theme/app_spacing.dart';
 import '../common/icons/sparkles_icon.dart';
+import '../common/plate_tooltip.dart';
 import '../common/plate_ui_primitives.dart';
 import 'ai_bento_composer.dart';
 import 'ai_food_editor_form.dart';
@@ -58,6 +59,7 @@ class _AiConversationTurn {
 
 class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
   static const int maxTurns = 10;
+  static const int maxAttachedImages = 10;
   static const String _turnLimitMessage =
       '최대 대화 횟수($maxTurns회)에 도달했습니다. 현재 식단을 저장하거나 팝업을 다시 열어 새로 시작해 주세요';
 
@@ -70,6 +72,11 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
   final List<AiAttachedImage> _attachedImages = [];
   final List<GeminiUploadedFile> _uploadedFiles = [];
   final List<_AiConversationTurn> _conversationHistory = [];
+  final GlobalKey _composerKey = GlobalKey();
+  final PlateTooltipController _webSearchTooltipController =
+      PlateTooltipController();
+  final ValueNotifier<double> _composerHeight = ValueNotifier<double>(200.0);
+  bool _composerSyncScheduled = false;
   List<AiMealDraft> _foods = [];
   int _selectedFoodIndex = 0;
   String _explanation = '';
@@ -77,7 +84,8 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
   String? _bannerNotice;
   AiBannerNoticeType _bannerNoticeType = AiBannerNoticeType.info;
   bool _isLoading = false;
-  bool _isOverloadedRetrying = false;
+  bool _isWebSearching = false;
+  List<String> _webSearchQueries = const [];
   bool _isSaving = false;
   AiCancelToken? _cancelToken;
 
@@ -89,21 +97,7 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
     _nutrientControllers = {
       for (final type in NutrientType.values) type: TextEditingController(),
     };
-    widget.geminiController.addListener(_handleGeminiControllerChanged);
-  }
-
-  @override
-  void didUpdateWidget(covariant AiMealAnalysisPopup oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.geminiController != widget.geminiController) {
-      oldWidget.geminiController.removeListener(_handleGeminiControllerChanged);
-      widget.geminiController.addListener(_handleGeminiControllerChanged);
-    }
-  }
-
-  void _handleGeminiControllerChanged() {
-    if (!mounted) return;
-    setState(() {});
+    _syncComposerHeight();
   }
 
   void _showBannerNotice(
@@ -119,8 +113,8 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
 
   @override
   void dispose() {
-    widget.geminiController.removeListener(_handleGeminiControllerChanged);
     _cancelToken?.cancel();
+    _composerHeight.dispose();
     _promptController.dispose();
     _nameController.dispose();
     _caloriesController.dispose();
@@ -183,7 +177,7 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
     final draft = _foods[index];
     _nameController.text = draft.name;
     _caloriesController.text =
-        NutrientFormatter.formatNullableNumber(draft.calories);
+        draft.calories != null ? draft.calories!.round().toString() : '';
     _memoController.text = draft.memo;
     _nutrientControllers[NutrientType.carbs]!.text =
         NutrientFormatter.formatNullableNumber(draft.carbs);
@@ -210,12 +204,14 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
   }
 
   void _removeFoodTab(int index) {
+    if (index < 0 || index >= _foods.length) return;
     _commitCurrentFormToSelectedDraft();
     setState(() {
       _foods.removeAt(index);
       if (_foods.isEmpty) {
         _selectedFoodIndex = 0;
         _explanation = '';
+        _webSearchQueries = const [];
         _bannerNotice = null;
         _conversationHistory.clear();
         _uploadedFiles.clear();
@@ -252,11 +248,27 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
 
   Future<void> _pickFromGallery() async {
     if (_isLoading || _isTurnLimitReached) return;
+    final remaining = maxAttachedImages - _attachedImages.length;
+    if (remaining <= 0) {
+      _showBannerNotice(
+        '사진은 최대 $maxAttachedImages장까지 첨부할 수 있습니다',
+        type: AiBannerNoticeType.warning,
+      );
+      return;
+    }
+
     try {
       if (widget.onPickGalleryImages != null) {
         final picked = await widget.onPickGalleryImages!();
         if (!mounted || picked.isEmpty) return;
-        setState(() => _attachedImages.addAll(picked));
+        final clipped = picked.take(remaining).toList();
+        setState(() => _attachedImages.addAll(clipped));
+        if (picked.length > remaining) {
+          _showBannerNotice(
+            '사진은 최대 $maxAttachedImages장까지 첨부할 수 있습니다',
+            type: AiBannerNoticeType.warning,
+          );
+        }
         return;
       }
 
@@ -267,7 +279,7 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
       if (files.isEmpty) return;
 
       final added = <AiAttachedImage>[];
-      for (final file in files) {
+      for (final file in files.take(remaining)) {
         final bytes = await file.readAsBytes();
         added.add(
           AiAttachedImage(
@@ -279,6 +291,12 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
       }
       if (!mounted || added.isEmpty) return;
       setState(() => _attachedImages.addAll(added));
+      if (files.length > remaining) {
+        _showBannerNotice(
+          '사진은 최대 $maxAttachedImages장까지 첨부할 수 있습니다',
+          type: AiBannerNoticeType.warning,
+        );
+      }
     } catch (e) {
       if (!mounted) return;
       AppLogger.error('갤러리 이미지 선택 실패: $e');
@@ -288,10 +306,18 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
 
   Future<void> _captureFromCamera() async {
     if (_isLoading || _isTurnLimitReached) return;
+    if (_attachedImages.length >= maxAttachedImages) {
+      _showBannerNotice(
+        '사진은 최대 $maxAttachedImages장까지 첨부할 수 있습니다',
+        type: AiBannerNoticeType.warning,
+      );
+      return;
+    }
     final captured = widget.onCaptureCameraImage != null
         ? await widget.onCaptureCameraImage!()
         : await CameraCapturePopup.show(context);
     if (!mounted || captured == null) return;
+    if (_attachedImages.length >= maxAttachedImages) return;
     setState(() => _attachedImages.add(captured));
   }
 
@@ -330,9 +356,12 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
     final token = AiCancelToken();
     _cancelToken = token;
 
+    final webSearchEnabled = widget.geminiController.supportsWebSearch &&
+        widget.geminiController.webSearchEnabled;
     setState(() {
       _isLoading = true;
-      _isOverloadedRetrying = false;
+      _isWebSearching = false;
+      _webSearchQueries = const [];
       _streamingThought = '';
       _bannerNotice = null;
       _promptController.clear();
@@ -341,34 +370,38 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
 
     final thinkingConfig = widget.geminiController.thinkingProfile
         .buildThinkingConfig(widget.geminiController.selectedThinkingId);
+    final turnNumber = _conversationHistory.length + 1;
+    AppLogger.info(
+      'AI 식단 분석 요청 시작 (턴 $turnNumber/$maxTurns, 사진 ${pendingImages.length}장, 모드: ${widget.geminiController.estimationMode.name})',
+    );
 
     try {
       final service = widget.geminiController.service;
       final parts = <Map<String, dynamic>>[];
 
+      final optimizedImages = <AiAttachedImage>[];
+      for (final img in pendingImages) {
+        final optimized = await ImageUploadOptimizer.optimize(img);
+        if (token.isCancelled || !mounted) {
+          throw const AiCancelledException();
+        }
+        optimizedImages.add(optimized);
+      }
+
+      final newlyUploaded = <GeminiUploadedFile>[];
       if (service.supportsFileUpload) {
-        // 모든 신규 이미지 업로드가 성공한 뒤에만 세션 캐시(_uploadedFiles)에 반영
-        final newlyUploaded = <GeminiUploadedFile>[];
-        for (final img in pendingImages) {
-          final optimized = await ImageUploadOptimizer.optimize(img);
-          if (token.isCancelled || !mounted) {
-            throw const AiCancelledException();
-          }
+        // analyzeMeals가 성공한 뒤에만 세션 캐시(_uploadedFiles)에 반영해 실패/취소 롤백 시 중복 방지
+        for (final optimized in optimizedImages) {
           final uploaded = await service.uploadFile(
             apiKey: widget.geminiController.apiKey,
             bytes: optimized.bytes,
             mimeType: optimized.mimeType,
             cancelToken: token,
-            onOverloadedRetry: () {
-              if (!mounted) return;
-              setState(() => _isOverloadedRetrying = true);
-            },
           );
           newlyUploaded.add(uploaded);
         }
-        _uploadedFiles.addAll(newlyUploaded);
 
-        for (final file in _uploadedFiles) {
+        for (final file in [..._uploadedFiles, ...newlyUploaded]) {
           parts.add({
             'fileData': {
               'mimeType': file.mimeType,
@@ -377,11 +410,11 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
           });
         }
       } else {
-        for (final img in pendingImages) {
+        for (final optimized in optimizedImages) {
           parts.add({
             'inlineData': {
-              'mimeType': img.mimeType,
-              'data': base64Encode(img.bytes),
+              'mimeType': optimized.mimeType,
+              'data': base64Encode(optimized.bytes),
             },
           });
         }
@@ -426,10 +459,7 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
         mode: widget.geminiController.estimationMode,
         thinkingConfig: thinkingConfig,
         cancelToken: token,
-        onOverloadedRetry: () {
-          if (!mounted) return;
-          setState(() => _isOverloadedRetrying = true);
-        },
+        enableGoogleSearch: webSearchEnabled,
         onThoughtUpdate: (thought) {
           if (!mounted || token.isCancelled) return;
           final cleaned = thought.replaceAll('**', '').trim();
@@ -437,9 +467,27 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
             setState(() => _streamingThought = cleaned);
           }
         },
+        onWebSearchStarted: () {
+          if (!mounted || token.isCancelled) return;
+          setState(() => _isWebSearching = true);
+        },
+        onWebSearchUpdate: (queries) {
+          if (!mounted || token.isCancelled) return;
+          setState(() {
+            _isWebSearching = true;
+            _webSearchQueries = queries;
+          });
+        },
+        onWebSearchFinished: () {
+          if (!mounted || token.isCancelled) return;
+          setState(() => _isWebSearching = false);
+        },
       );
 
       if (!mounted) return;
+      if (newlyUploaded.isNotEmpty) {
+        _uploadedFiles.addAll(newlyUploaded);
+      }
       setState(() {
         _conversationHistory.add(
           _AiConversationTurn(
@@ -448,8 +496,21 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
           ),
         );
         _explanation = result.explanation;
+        _isWebSearching = false;
+        _webSearchQueries = result.webSearchQueries;
         _streamingThought = '';
-        _bannerNotice = null;
+        switch (result.webSearchFallbackReason) {
+          case AiWebSearchFallbackReason.freeTierBlocked:
+            _bannerNotice =
+                '무료 등급 API 키에서는 웹 검색을 사용할 수 없어 일반 분석으로 진행했습니다';
+            _bannerNoticeType = AiBannerNoticeType.warning;
+          case AiWebSearchFallbackReason.modelUnsupported:
+            _bannerNotice =
+                '선택한 모델이 웹 검색을 지원하지 않아 일반 분석으로 진행했습니다';
+            _bannerNoticeType = AiBannerNoticeType.warning;
+          case null:
+            _bannerNotice = null;
+        }
         _foods = result.foods;
         _loadDraftIntoForm(0);
       });
@@ -458,6 +519,7 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
       }
       AppLogger.info('AI 식단 분석 완료 (${result.foods.length}개 항목)');
     } on AiCancelledException {
+      AppLogger.info('AI 식단 분석 사용자 취소');
       if (!mounted) return;
       _restorePendingInput(text, pendingImages);
       _showBannerNotice('AI 분석을 정지했습니다');
@@ -488,7 +550,7 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
       if (mounted) {
         setState(() {
           _isLoading = false;
-          _isOverloadedRetrying = false;
+          _isWebSearching = false;
           _streamingThought = '';
           if (identical(_cancelToken, token)) {
             _cancelToken = null;
@@ -503,13 +565,16 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
   }
 
   Future<void> _handleSaveAll() async {
-    if (_isSaving || _foods.isEmpty) return;
+    if (_isSaving || _isLoading || _foods.isEmpty) return;
     _commitCurrentFormToSelectedDraft();
 
     for (var i = 0; i < _foods.length; i++) {
       if (_foods[i].name.trim().isEmpty) {
-        setState(() => _loadDraftIntoForm(i));
-        _showBannerNotice('음식 이름을 입력해 주세요', type: AiBannerNoticeType.warning);
+        setState(() {
+          _loadDraftIntoForm(i);
+          _bannerNotice = '음식 이름을 입력해 주세요';
+          _bannerNoticeType = AiBannerNoticeType.warning;
+        });
         return;
       }
     }
@@ -520,13 +585,6 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
       await widget.onSaveMeals(toSave);
 
       if (!mounted) return;
-      _attachedImages.clear();
-      _uploadedFiles.clear();
-      _foods = [];
-      _explanation = '';
-      _bannerNotice = null;
-      _conversationHistory.clear();
-      _loadDraftIntoForm(0);
       widget.onClose();
     } catch (e) {
       if (!mounted) return;
@@ -563,9 +621,23 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
     );
   }
 
+  void _syncComposerHeight() {
+    if (_composerSyncScheduled || !mounted) return;
+    _composerSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _composerSyncScheduled = false;
+      if (!mounted) return;
+      final box = _composerKey.currentContext?.findRenderObject() as RenderBox?;
+      if (box == null || !box.hasSize) return;
+      final next = box.size.height;
+      if ((next - _composerHeight.value).abs() > 0.5) {
+        _composerHeight.value = next;
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
     final enabledNutrients = widget.dietSettings.enabledNutrientList;
 
     return ListenableBuilder(
@@ -574,100 +646,185 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
         final thinkingProfile = widget.geminiController.thinkingProfile;
         final unavailableReason = widget.geminiController.aiUnavailableReason;
         final isDisabled = unavailableReason != null;
+        final isWebSearchSupported = widget.geminiController.supportsWebSearch;
+        final isWebSearchEnabled =
+            isWebSearchSupported && widget.geminiController.webSearchEnabled;
 
-        return Column(
+        return Stack(
+          fit: StackFit.expand,
           children: [
-            // 중단: 비활성화 안내, 결과 폼 또는 초기 안내
-            Expanded(
-              child: isDisabled
-                  ? _buildScrollableEmptyState(
-                      key: const Key('ai_disabled_notice'),
-                      message: unavailableReason,
-                    )
-                  : _foods.isEmpty
-                      ? _buildScrollableEmptyState(
-                          message: '음식 이름이나 사진을 보내면 영양 성분을 자동으로 채워드립니다',
-                        )
-                      : AbsorbPointer(
-                          absorbing: _isLoading,
-                          child: AnimatedOpacity(
-                            opacity: _isLoading ? 0.55 : 1.0,
-                            duration: AppMotion.fast,
-                            curve: AppMotion.standardCurve,
-                            child: AiFoodEditorForm(
-                              foods: _foods,
-                              selectedIndex: _selectedFoodIndex,
-                              enabledNutrients: enabledNutrients,
-                              nameController: _nameController,
-                              caloriesController: _caloriesController,
-                              memoController: _memoController,
-                              nutrientControllers: _nutrientControllers,
-                              isSaving: _isSaving,
-                              singleColumn:
-                                  widget.dietSettings.nutrientDisplayMode ==
-                                      NutrientDisplayMode.simple,
-                              onSelectTab: _selectFoodTab,
-                              onRemoveTab: _removeFoodTab,
-                              onFieldChanged: () =>
-                                  _commitCurrentFormToSelectedDraft(
-                                notifyUi: true,
-                              ),
-                              onSaveAll: _handleSaveAll,
-                            ),
-                          ),
-                        ),
-            ),
-
-            // 하단: 통합 상태/설명 배너 + 벤토 입력 그리드
-            AbsorbPointer(
-              absorbing: isDisabled,
-              child: AnimatedOpacity(
-                opacity: isDisabled ? 0.38 : 1.0,
-                duration: AppMotion.fast,
-                curve: AppMotion.standardCurve,
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    AppSpacing.md,
-                    AppSpacing.sm,
-                    AppSpacing.md,
-                    AppSpacing.md + bottomInset,
-                  ),
-                  child: AnimatedSize(
-                    duration: AppMotion.normal,
-                    curve: AppMotion.standardCurve,
-                    alignment: Alignment.bottomCenter,
-                    child: AiBentoComposer(
-                      promptController: _promptController,
-                      attachedImages: _attachedImages,
-                      isLoading: _isLoading,
-                      isOverloadedRetrying: _isOverloadedRetrying,
-                      hasFoods: _foods.isNotEmpty,
-                      explanation: _explanation,
-                      streamingThought: _streamingThought,
-                      noticeMessage: _isTurnLimitReached
-                          ? _turnLimitMessage
-                          : _bannerNotice,
-                      noticeType: _isTurnLimitReached
-                          ? AiBannerNoticeType.warning
-                          : _bannerNoticeType,
-                      isInputDisabled: _isTurnLimitReached,
-                      mode: widget.geminiController.estimationMode,
-                      thinkingProfile: thinkingProfile,
-                      selectedThinkingId:
-                          widget.geminiController.selectedThinkingId,
-                      onRemoveImage: (index) =>
-                          setState(() => _attachedImages.removeAt(index)),
-                      onModeChanged: (value) =>
-                          widget.geminiController.setEstimationMode(value),
-                      onThinkingChanged: (value) =>
-                          widget.geminiController.setThinkingId(value),
-                      onCaptureCamera: _captureFromCamera,
-                      onPickGallery: _pickFromGallery,
-                      onSend: _sendRequest,
-                      onStop: _stopRequest,
+            // 뒤쪽 전체 영역: 비활성화/안내 상태 또는 인풋 그리드 뒤로 이어지는 식단 편집 폼
+            if (isDisabled)
+              ValueListenableBuilder<double>(
+                valueListenable: _composerHeight,
+                builder: (context, composerHeight, child) => Padding(
+                  padding: EdgeInsets.only(bottom: composerHeight),
+                  child: child,
+                ),
+                child: _buildScrollableEmptyState(
+                  key: const Key('ai_disabled_notice'),
+                  message: unavailableReason,
+                ),
+              )
+            else if (_foods.isEmpty)
+              ValueListenableBuilder<double>(
+                valueListenable: _composerHeight,
+                builder: (context, composerHeight, child) => Padding(
+                  padding: EdgeInsets.only(bottom: composerHeight),
+                  child: child,
+                ),
+                child: _buildScrollableEmptyState(
+                  message: '음식 이름이나 사진을 보내면 영양 성분을 자동으로 채워드립니다',
+                ),
+              )
+            else
+              AbsorbPointer(
+                absorbing: _isLoading,
+                child: AnimatedOpacity(
+                  opacity: _isLoading ? 0.55 : 1.0,
+                  duration: AppMotion.fast,
+                  curve: AppMotion.standardCurve,
+                  child: ValueListenableBuilder<double>(
+                    valueListenable: _composerHeight,
+                    builder: (context, composerHeight, _) => AiFoodEditorForm(
+                      foods: _foods,
+                      selectedIndex: _selectedFoodIndex,
+                      enabledNutrients: enabledNutrients,
+                      nameController: _nameController,
+                      caloriesController: _caloriesController,
+                      memoController: _memoController,
+                      nutrientControllers: _nutrientControllers,
+                      singleColumn: widget.dietSettings.nutrientDisplayMode ==
+                          NutrientDisplayMode.simple,
+                      bottomPadding: composerHeight + AppSpacing.md,
+                      onSelectTab: _selectFoodTab,
+                      onRemoveTab: _removeFoodTab,
+                      onFieldChanged: () =>
+                          _commitCurrentFormToSelectedDraft(notifyUi: true),
                     ),
                   ),
                 ),
+              ),
+
+            // 앞쪽 하단: 페이드 마스크 + 통합 상태/설명 배너 + 벤토 입력 그리드
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: Stack(
+                alignment: Alignment.bottomCenter,
+                children: [
+                  Positioned.fill(
+                    child: PlateEdgeFadeMask(
+                      key: const Key('ai_food_editor_bottom_fade'),
+                      color: AppColors.surface,
+                      colors: [
+                        AppColors.surface,
+                        AppColors.surface.withValues(alpha: 0.94),
+                        AppColors.surface.withValues(alpha: 0.65),
+                        AppColors.surface.withValues(alpha: 0.0),
+                      ],
+                      stops: const [0.0, 0.38, 0.76, 1.0],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 32),
+                    child: NotificationListener<SizeChangedLayoutNotification>(
+                      onNotification: (_) {
+                        _syncComposerHeight();
+                        return false;
+                      },
+                      child: SizeChangedLayoutNotifier(
+                        child: KeyedSubtree(
+                          key: _composerKey,
+                          child: AbsorbPointer(
+                            absorbing: isDisabled,
+                            child: AnimatedOpacity(
+                              opacity: isDisabled ? 0.38 : 1.0,
+                              duration: AppMotion.fast,
+                              curve: AppMotion.standardCurve,
+                              child: Builder(
+                                builder: (context) {
+                                  final bottomInset =
+                                      MediaQuery.viewInsetsOf(context).bottom;
+                                  return Padding(
+                                    padding: EdgeInsets.fromLTRB(
+                                      AppSpacing.md,
+                                      AppSpacing.sm,
+                                      AppSpacing.md,
+                                      AppSpacing.md + bottomInset,
+                                    ),
+                                    child: AiBentoComposer(
+                                      promptController: _promptController,
+                                      attachedImages: _attachedImages,
+                                      isLoading: _isLoading,
+                                      isWebSearching: _isWebSearching,
+                                      webSearchQueries: _webSearchQueries,
+                                      isWebSearchEnabled: isWebSearchEnabled,
+                                      isWebSearchSupported:
+                                          isWebSearchSupported,
+                                      webSearchTooltipController:
+                                          _webSearchTooltipController,
+                                      onWebSearchToggle: () {
+                                        if (!isWebSearchSupported) {
+                                          _webSearchTooltipController.toggle();
+                                          return;
+                                        }
+                                        _webSearchTooltipController.hide();
+                                        widget.geminiController
+                                            .setWebSearchEnabled(
+                                          !widget.geminiController
+                                              .webSearchEnabled,
+                                        );
+                                      },
+                                      hasFoods: _foods.isNotEmpty,
+                                      explanation: _explanation,
+                                      streamingThought: _streamingThought,
+                                      noticeMessage: _isTurnLimitReached
+                                          ? _turnLimitMessage
+                                          : _bannerNotice,
+                                      noticeType: _isTurnLimitReached
+                                          ? AiBannerNoticeType.warning
+                                          : _bannerNoticeType,
+                                      isInputDisabled: _isTurnLimitReached,
+                                      foodCount: _foods.length,
+                                      isSaving: _isSaving,
+                                      onSaveAll: _handleSaveAll,
+                                      mode: widget
+                                          .geminiController.estimationMode,
+                                      thinkingProfile: thinkingProfile,
+                                      selectedThinkingId: widget
+                                          .geminiController.selectedThinkingId,
+                                      onRemoveImage: (index) {
+                                        if (index < 0 ||
+                                            index >= _attachedImages.length) {
+                                          return;
+                                        }
+                                        setState(
+                                          () => _attachedImages.removeAt(index),
+                                        );
+                                      },
+                                      onModeChanged: (value) => widget
+                                          .geminiController
+                                          .setEstimationMode(value),
+                                      onThinkingChanged: (value) => widget
+                                          .geminiController
+                                          .setThinkingId(value),
+                                      onCaptureCamera: _captureFromCamera,
+                                      onPickGallery: _pickFromGallery,
+                                      onSend: _sendRequest,
+                                      onStop: _stopRequest,
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],

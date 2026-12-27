@@ -10,7 +10,6 @@ import '../../../theme/app_motion.dart';
 import '../../../theme/app_spacing.dart';
 import '../../../theme/app_typography.dart';
 import '../../common/icons/trash_icon.dart';
-import '../../common/plate_toast.dart';
 import '../meal_entry_card.dart';
 
 /// 즐겨찾기 폴더 타일
@@ -22,7 +21,6 @@ class FavoriteFolderTile extends StatelessWidget {
     required this.itemCount,
     required this.borderRadius,
     required this.isDropHovered,
-    required this.isBeingDragged,
     required this.isLifted,
     required this.onTap,
     required this.onLongPressStart,
@@ -36,7 +34,6 @@ class FavoriteFolderTile extends StatelessWidget {
   final int itemCount;
   final BorderRadius borderRadius;
   final bool isDropHovered;
-  final bool isBeingDragged;
   final bool isLifted;
   final VoidCallback onTap;
   final GestureLongPressStartCallback onLongPressStart;
@@ -46,23 +43,21 @@ class FavoriteFolderTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Opacity(
-      opacity: isBeingDragged ? 0.35 : 1.0,
-      child: AnimatedScale(
-        scale: isLifted ? 1.03 : 1.0,
-        duration: AppMotion.fast,
-        curve: AppMotion.standardCurve,
-        child: GestureDetector(
-          key: folderKey,
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          onLongPressStart: onLongPressStart,
-          onLongPressMoveUpdate: onLongPressMoveUpdate,
-          onLongPressEnd: onLongPressEnd,
-          onLongPressCancel: onLongPressCancel,
-          child: AnimatedContainer(
-            key: Key('favorite_folder_${folder.id}'),
-            duration: AppMotion.fast,
+    return AnimatedScale(
+      scale: isLifted ? 1.03 : 1.0,
+      duration: AppMotion.fast,
+      curve: AppMotion.standardCurve,
+      child: GestureDetector(
+        key: folderKey,
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        onLongPressStart: onLongPressStart,
+        onLongPressMoveUpdate: onLongPressMoveUpdate,
+        onLongPressEnd: onLongPressEnd,
+        onLongPressCancel: onLongPressCancel,
+        child: AnimatedContainer(
+          key: Key('favorite_folder_${folder.id}'),
+          duration: AppMotion.fast,
             curve: AppMotion.standardCurve,
             padding: const EdgeInsets.symmetric(
               horizontal: AppSpacing.md,
@@ -74,7 +69,7 @@ class FavoriteFolderTile extends StatelessWidget {
                   : AppColors.surfaceElevated,
               borderRadius: borderRadius,
               border: isDropHovered
-                  ? Border.all(color: AppColors.primary, width: 1.5)
+                  ? Border.all(color: folder.color.color, width: 1.5)
                   : null,
               boxShadow: isLifted
                   ? [
@@ -88,10 +83,10 @@ class FavoriteFolderTile extends StatelessWidget {
             ),
             child: Row(
               children: [
-                const Icon(
+                Icon(
                   Icons.folder_rounded,
                   size: 20,
-                  color: AppColors.textPrimary,
+                  color: folder.color.color,
                 ),
                 const SizedBox(width: AppSpacing.sm),
                 Expanded(
@@ -119,8 +114,7 @@ class FavoriteFolderTile extends StatelessWidget {
             ),
           ),
         ),
-      ),
-    );
+      );
   }
 }
 
@@ -134,12 +128,9 @@ class FavoriteMealTile extends StatelessWidget {
     required this.borderRadius,
     required this.isSelectionMode,
     required this.isSelected,
-    required this.isBeingDragged,
     required this.isLifted,
     required this.isDraggingAny,
     required this.isSubmitting,
-    required this.swipeDirection,
-    required this.onSwipeDirectionChanged,
     required this.onDismissDelete,
     required this.onTap,
     required this.onLongPressStart,
@@ -154,12 +145,9 @@ class FavoriteMealTile extends StatelessWidget {
   final BorderRadius borderRadius;
   final bool isSelectionMode;
   final bool isSelected;
-  final bool isBeingDragged;
   final bool isLifted;
   final bool isDraggingAny;
   final bool isSubmitting;
-  final DismissDirection? swipeDirection;
-  final ValueChanged<DismissDirection?> onSwipeDirectionChanged;
   final VoidCallback onDismissDelete;
   final VoidCallback onTap;
   final GestureLongPressStartCallback onLongPressStart;
@@ -169,94 +157,78 @@ class FavoriteMealTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final backingColor =
-        swipeDirection != null ? AppColors.dangerSoft : Colors.transparent;
-
-    final Widget card = ClipRRect(
+    final Widget card = MealSwipeActionCard(
+      dismissibleKey: Key('favorite_dismissible_${fav.id}'),
+      backingKey: Key('favorite_swipe_backing_${fav.id}'),
+      opacityKey: Key('favorite_swipe_opacity_${fav.id}'),
       borderRadius: borderRadius,
-      child: ColoredBox(
-        color: backingColor,
-        child: Dismissible(
-          key: Key('favorite_dismissible_${fav.id}'),
-          direction: (!isSelectionMode && !isDraggingAny)
-              ? DismissDirection.horizontal
-              : DismissDirection.none,
-          dismissThresholds: const {
-            DismissDirection.startToEnd: 0.35,
-            DismissDirection.endToStart: 0.35,
-          },
-          onUpdate: (details) {
-            final next = details.progress > 0 ? details.direction : null;
-            if (swipeDirection != next) {
-              onSwipeDirectionChanged(next);
-            }
-          },
-          background: const _SwipeDeleteBacking(
-            alignment: Alignment.centerLeft,
-          ),
-          secondaryBackground: const _SwipeDeleteBacking(
-            alignment: Alignment.centerRight,
-          ),
-          onDismissed: (_) {
-            onDismissDelete();
-            PlateToast.show('즐겨찾기에서 삭제했습니다');
-          },
-          child: MealBlockCard(
-            key: Key('favorite_item_${fav.id}'),
-            id: fav.id,
-            name: fav.name,
-            nutrition: fav.nutrition,
-            settings: settings,
-            memo: fav.memo,
-            backgroundColor: AppColors.surfaceElevated,
-            borderRadius: borderRadius,
-            border: Border.all(
-              color: (isSelectionMode && isSelected)
-                  ? AppColors.primary
-                  : Colors.transparent,
-              width: 1.5,
-            ),
-            leadingGap: 0,
-            leading: _AnimatedSelectionCheckbox(
-              visible: isSelectionMode,
-              checked: isSelected,
-              checkboxKey: Key('favorite_checkbox_${fav.id}'),
-            ),
-            onTap: isSubmitting ? null : onTap,
-          ),
+      direction: (!isSelectionMode && !isDraggingAny)
+          ? DismissDirection.horizontal
+          : DismissDirection.none,
+      dismissThresholds: const {
+        DismissDirection.startToEnd: 0.35,
+        DismissDirection.endToStart: 0.35,
+      },
+      startToEndStyle: MealSwipeBackingStyle.dangerDelete,
+      endToStartStyle: MealSwipeBackingStyle.dangerDelete,
+      background: const _SwipeDeleteBacking(
+        alignment: Alignment.centerLeft,
+      ),
+      secondaryBackground: const _SwipeDeleteBacking(
+        alignment: Alignment.centerRight,
+      ),
+      onDismissed: (_) => onDismissDelete(),
+      child: MealBlockCard(
+        key: Key('favorite_item_${fav.id}'),
+        id: fav.id,
+        name: fav.name,
+        nutrition: fav.nutrition,
+        settings: settings,
+        memo: fav.memo,
+        backgroundColor: AppColors.surfaceElevated,
+        borderRadius: borderRadius,
+        border: Border.all(
+          color: (isSelectionMode && isSelected)
+              ? AppColors.primary
+              : Colors.transparent,
+          width: 1.5,
         ),
+        leadingGap: 0,
+        leading: _AnimatedSelectionCheckbox(
+          visible: isSelectionMode,
+          checked: isSelected,
+          checkboxKey: Key('favorite_checkbox_${fav.id}'),
+        ),
+        onTap: isSubmitting ? null : onTap,
       ),
     );
 
-    return Opacity(
-      opacity: isBeingDragged ? 0.35 : 1.0,
-      child: AnimatedScale(
-        scale: isLifted ? 1.03 : 1.0,
+    return AnimatedScale(
+      scale: isLifted ? 1.03 : 1.0,
+      duration: AppMotion.fast,
+      curve: AppMotion.standardCurve,
+      child: AnimatedContainer(
         duration: AppMotion.fast,
         curve: AppMotion.standardCurve,
-        child: AnimatedContainer(
-          duration: AppMotion.fast,
-          curve: AppMotion.standardCurve,
-          decoration: BoxDecoration(
-            borderRadius: borderRadius,
-            boxShadow: isLifted
-                ? [
-                    BoxShadow(
-                      color: AppColors.scrim.withValues(alpha: 0.5),
-                      blurRadius: 16,
-                      offset: const Offset(0, 8),
-                    ),
-                  ]
-                : const [],
-          ),
-          child: GestureDetector(
-            key: itemKey,
-            onLongPressStart: onLongPressStart,
-            onLongPressMoveUpdate: onLongPressMoveUpdate,
-            onLongPressEnd: onLongPressEnd,
-            onLongPressCancel: onLongPressCancel,
-            child: card,
-          ),
+        decoration: BoxDecoration(
+          borderRadius: borderRadius,
+          boxShadow: isLifted
+              ? [
+                  BoxShadow(
+                    color: AppColors.scrim.withValues(alpha: 0.5),
+                    blurRadius: 16,
+                    offset: const Offset(0, 8),
+                  ),
+                ]
+              : const [],
+        ),
+        child: GestureDetector(
+          key: itemKey,
+          onLongPressStart: onLongPressStart,
+          onLongPressMoveUpdate: onLongPressMoveUpdate,
+          onLongPressEnd: onLongPressEnd,
+          onLongPressCancel: onLongPressCancel,
+          child: card,
         ),
       ),
     );

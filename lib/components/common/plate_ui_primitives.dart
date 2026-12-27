@@ -121,49 +121,6 @@ class PlateEmptyState extends StatelessWidget {
   }
 }
 
-/// 설정 카드 공용 `-` / `+` 원형 스텝 버튼
-class PlateStepButton extends StatelessWidget {
-  const PlateStepButton({
-    super.key,
-    required this.icon,
-    required this.onTap,
-    this.size = 34,
-    this.enabled = true,
-  });
-
-  final IconData icon;
-  final VoidCallback? onTap;
-  final double size;
-  final bool enabled;
-
-  @override
-  Widget build(BuildContext context) {
-    final active = enabled && onTap != null;
-    return Semantics(
-      button: true,
-      enabled: active,
-      child: GestureDetector(
-        onTap: active ? onTap : null,
-        behavior: HitTestBehavior.opaque,
-        child: Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(
-            color: AppColors.surfaceElevated,
-            borderRadius: BorderRadius.circular(AppSpacing.radiusFull),
-          ),
-          alignment: Alignment.center,
-          child: Icon(
-            icon,
-            size: 16,
-            color: active ? AppColors.textPrimary : AppColors.textMuted,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 /// 식단 입력 폼 공용 TextField Decoration
 InputDecoration plateInputDecoration({
   required String hintText,
@@ -189,4 +146,43 @@ InputDecoration plateInputDecoration({
       borderSide: BorderSide.none,
     ),
   );
+}
+
+/// 스크롤 영역 상단·하단 경계에 씌우는 공용 페이드 마스크
+class PlateEdgeFadeMask extends StatelessWidget {
+  const PlateEdgeFadeMask({
+    super.key,
+    required this.color,
+    this.height,
+    this.fromTop = false,
+    this.colors,
+    this.stops,
+  });
+
+  final Color color;
+  final double? height;
+  final bool fromTop;
+  final List<Color>? colors;
+  final List<double>? stops;
+
+  @override
+  Widget build(BuildContext context) {
+    final begin = fromTop ? Alignment.topCenter : Alignment.bottomCenter;
+    final end = fromTop ? Alignment.bottomCenter : Alignment.topCenter;
+    final box = DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: begin,
+          end: end,
+          colors: colors ?? [color, color.withValues(alpha: 0.0)],
+          stops: stops,
+        ),
+      ),
+    );
+    return IgnorePointer(
+      child: height != null
+          ? SizedBox(height: height, width: double.infinity, child: box)
+          : box,
+    );
+  }
 }

@@ -3,13 +3,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:plate_app/app.dart';
 import 'package:plate_app/components/common/icons/calendar_icon.dart';
 import 'package:plate_app/components/common/plate_side_popup.dart';
-import 'package:plate_app/components/diet/diet_calendar_sidebar.dart';
+import 'package:plate_app/components/diet/diet_progress_header.dart';
 import 'package:plate_app/models/diet_settings.dart';
 import 'package:plate_app/models/meal_nutrition.dart';
 import 'package:plate_app/state/diet_log_controller.dart';
 import 'package:plate_app/state/diet_settings_controller.dart';
 import 'package:plate_app/tabs/diet_tab.dart';
-import 'package:plate_app/theme/app_colors.dart';
 
 DateTime _parseDate(String ymd) {
   final p = ymd.split('-');
@@ -57,7 +56,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('plate_side_popup_sheet')), findsOneWidget);
-    expect(find.byKey(const Key('calendar_target_line')), findsOneWidget);
+    expect(find.byKey(const Key('calendar_target_line')), findsNothing);
+    expect(find.text('목표'), findsNothing);
     expect(find.byKey(const Key('calendar_bar_list')), findsOneWidget);
 
     // 상단 요약 블럭 및 범례가 제거되었는지 검증
@@ -109,17 +109,17 @@ void main() {
       settingsController.dispose();
     });
 
-    // 오늘: 2000 kcal (허용 오차 ±5% 이내 -> accent)
+    // 오늘: 2000 kcal (범위 1900~2100 내 -> paletteGreen)
     await logController.addMeal(
       name: '오늘 식단',
       nutrition: const MealNutrition(calories: 2000),
       currentSettings: settings,
     );
-    // 어제: 2150 kcal (7.5% 오차 -> warning)
+    // 어제: 1500 kcal (최소 미만 -> warning)
     await logController.loadDate(day1Str, settings);
     await logController.addMeal(
       name: '어제 식단',
-      nutrition: const MealNutrition(calories: 2150),
+      nutrition: const MealNutrition(calories: 1500),
       currentSettings: settings,
     );
     // 2일 전: 2500 kcal (25% 오차 -> fail/danger)
@@ -155,27 +155,21 @@ void main() {
     await tester.tap(find.byKey(const Key('diet_calendar_btn')));
     await tester.pumpAndSettle();
 
-    Color extractBarColor(String dateKey) {
-      final container = tester.widget<AnimatedContainer>(
+    DietGoalStatus extractBarStatus(String dateKey) {
+      final bar = tester.widget<InsetSegmentedBar>(
         find.byKey(Key('calendar_bar_fill_$dateKey')),
       );
-      return (container.decoration! as BoxDecoration).color!;
+      return bar.status;
     }
 
-    // RGB 채널 비교 (선택 여부에 따른 alpha 차이 무시)
+    expect(extractBarStatus(todayStr), DietGoalStatus.inRange);
+    expect(extractBarStatus(day1Str), DietGoalStatus.under);
+    expect(extractBarStatus(day2Str), DietGoalStatus.over);
     expect(
-      extractBarColor(todayStr).toARGB32() & 0x00FFFFFF,
-      AppColors.accent.toARGB32() & 0x00FFFFFF,
+      tester.widget<Text>(find.byKey(Key('calendar_percent_$todayStr'))).data,
+      '95%',
     );
-    expect(
-      extractBarColor(day1Str).toARGB32() & 0x00FFFFFF,
-      AppColors.warning.toARGB32() & 0x00FFFFFF,
-    );
-    expect(
-      extractBarColor(day2Str).toARGB32() & 0x00FFFFFF,
-      AppColors.danger.toARGB32() & 0x00FFFFFF,
-    );
-    // 기록이 없는 3일 전은 렌더링되지 않는다
+    // 기록이 없는 3일 전(가장 오래된 기록보다 이전)은 렌더링되지 않는다
     expect(find.byKey(Key('calendar_day_$day3Str')), findsNothing);
   });
 
@@ -252,16 +246,22 @@ void main() {
     await tester.tap(find.byKey(const Key('diet_calendar_btn')));
     await tester.pumpAndSettle();
 
-    // 기록이 없는 2일 전은 목록에 없다
-    expect(find.byKey(Key('calendar_day_$twoDaysAgoStr')), findsNothing);
+    // 과거 기록(3일 전)이 존재하므로 기록이 없는 2일 전은 점선 바로 렌더링되며 탭으로 선택 가능함
+    expect(find.byKey(Key('calendar_day_$twoDaysAgoStr')), findsOneWidget);
+    expect(
+      find.byKey(Key('calendar_empty_mark_$twoDaysAgoStr')),
+      findsOneWidget,
+    );
+    expect(find.byKey(Key('calendar_bar_fill_$twoDaysAgoStr')), findsNothing);
     expect(find.byKey(Key('calendar_day_$yesterdayStr')), findsOneWidget);
     expect(find.byKey(Key('calendar_day_$threeDaysAgoStr')), findsOneWidget);
 
-    // 아래 방향 드래그(reverse ListView에서 과거 방향 스크롤)로 어제 날짜 선택
-    await tester.drag(
-      find.byKey(const Key('calendar_bar_list')),
-      const Offset(0, DietCalendarSidebar.rowHeight),
-    );
+    await tester.tap(find.byKey(Key('calendar_day_$twoDaysAgoStr')));
+    await tester.pumpAndSettle();
+    expect(logController.selectedDate, twoDaysAgoStr);
+
+    // 어제 날짜 탭으로 선택
+    await tester.tap(find.byKey(Key('calendar_day_$yesterdayStr')));
     await tester.pumpAndSettle();
 
     expect(logController.selectedDate, yesterdayStr);
@@ -286,13 +286,233 @@ void main() {
     );
     expect(find.text('3일전 연어'), findsOneWidget);
 
-    // 위 방향 드래그(reverse ListView에서 최신 날짜 방향 스크롤)로 오늘로 복귀
-    await tester.drag(
-      find.byKey(const Key('calendar_bar_list')),
-      const Offset(0, -DietCalendarSidebar.rowHeight * 2),
-    );
+    // 오늘 직접 탭으로 복귀
+    await tester.tap(find.byKey(Key('calendar_day_$todayStr')));
     await tester.pumpAndSettle();
     expect(logController.selectedDate, todayStr);
     expect(find.text('오늘 닭가슴살'), findsOneWidget);
+  });
+
+  testWidgets('달력 팝업을 열 때 오늘은 하단, 과거 날짜는 최대 세로 중앙에 배치된다', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final settingsController = DietSettingsController();
+    final settings = settingsController.settings;
+    final todayStr = settings.resolveLogicalDate(DateTime.now());
+    final today = _parseDate(todayStr);
+
+    final logController = DietLogController(
+      initialDate: todayStr,
+      initialSettings: settings,
+    );
+    addTearDown(() {
+      logController.dispose();
+      settingsController.dispose();
+    });
+
+    final dateKeys = <String>[];
+    for (var i = 0; i < 20; i++) {
+      final dStr = _formatDateKey(
+        DateTime(today.year, today.month, today.day - i),
+      );
+      dateKeys.add(dStr);
+      await logController.loadDate(dStr, settings);
+      await logController.addMeal(
+        name: '$i일전 식단',
+        nutrition: MealNutrition(calories: 1500 + i * 20),
+        currentSettings: settings,
+      );
+    }
+
+    Future<void> openCalendarFor(String selectedDate) async {
+      await logController.loadDate(selectedDate, settings);
+      final sideController = PlateSidePopupController();
+      addTearDown(sideController.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PlateSidePopupScope(
+            notifier: sideController,
+            child: PlateSidePopupHost(
+              controller: sideController,
+              child: Scaffold(
+                body: DietTab(
+                  settingsController: settingsController,
+                  logController: logController,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('diet_calendar_btn')));
+      await tester.pumpAndSettle();
+    }
+
+    // 1. 오늘(index 0) 선택 시 목록 맨 아래에 위치
+    await openCalendarFor(dateKeys[0]);
+    var listRect = tester.getRect(find.byKey(const Key('calendar_bar_list')));
+    final todayRect =
+        tester.getRect(find.byKey(Key('calendar_day_${dateKeys[0]}')));
+    expect(todayRect.bottom, closeTo(listRect.bottom, 2.0));
+
+    // 2. 오늘과 가까운 날짜(index 2) 선택 시 오늘이 하단에 고정되고 선택 항목은 중앙보다 아래에 위치
+    await openCalendarFor(dateKeys[2]);
+    listRect = tester.getRect(find.byKey(const Key('calendar_bar_list')));
+    final nearTodayRect =
+        tester.getRect(find.byKey(Key('calendar_day_${dateKeys[0]}')));
+    final day2Rect =
+        tester.getRect(find.byKey(Key('calendar_day_${dateKeys[2]}')));
+    expect(nearTodayRect.bottom, closeTo(listRect.bottom, 2.0));
+    expect(day2Rect.center.dy, greaterThan(listRect.center.dy));
+
+    // 3. 오래된 날짜(index 12) 선택 시 세로 중앙에 배치
+    await openCalendarFor(dateKeys[12]);
+    listRect = tester.getRect(find.byKey(const Key('calendar_bar_list')));
+    final day12Rect =
+        tester.getRect(find.byKey(Key('calendar_day_${dateKeys[12]}')));
+    expect(day12Rect.center.dy, closeTo(listRect.center.dy, 2.0));
+
+    // 4. 가장 오래된 날짜(index 19) 선택 시에도 중앙을 넘기지 않고 중앙에 배치
+    await openCalendarFor(dateKeys[19]);
+    listRect = tester.getRect(find.byKey(const Key('calendar_bar_list')));
+    final day19Rect =
+        tester.getRect(find.byKey(Key('calendar_day_${dateKeys[19]}')));
+    expect(day19Rect.center.dy, closeTo(listRect.center.dy, 2.0));
+  });
+
+  testWidgets('달력 사이드바가 닫힌 직후 약간의 지연을 두고 CalendarIcon 애니메이션이 재생된다',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(const PlateApp());
+    await tester.pumpAndSettle();
+
+    final calendarBtn = find.byKey(const Key('diet_calendar_btn'));
+    expect(find.byType(CalendarIcon), findsOneWidget);
+
+    // 1. 팝업 열기: 아직 아이콘 애니메이션이 시작되지 않은 상태
+    await tester.tap(calendarBtn);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('plate_side_popup_sheet')), findsOneWidget);
+
+    // 2. 바깥 영역 탭 -> 닫힘 애니메이션 완료(280ms) 직후에는 80ms 지연 전이므로 아이콘이 정지 상태
+    await tester.tapAt(const Offset(375, 420));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(find.byKey(const Key('plate_side_popup_sheet')), findsNothing);
+    expect(tester.binding.hasScheduledFrame, isFalse);
+
+    // 3. 80ms 지연 후 애니메이션이 시작되고, 약 900ms 후 정상 종료된다
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(tester.binding.hasScheduledFrame, isTrue);
+
+    await tester.pumpAndSettle();
+    expect(tester.binding.hasScheduledFrame, isFalse);
+  });
+
+  testWidgets('달력 사이드바 본문을 좌측으로 스와이프하면 닫히고 우측으로 스와이프해도 확장되지 않는다',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(const PlateApp());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('diet_calendar_btn')));
+    await tester.pumpAndSettle();
+
+    final sheetFinder = find.byKey(const Key('plate_side_popup_sheet'));
+    final listFinder = find.byKey(const Key('calendar_bar_list'));
+    final initialRect = tester.getRect(sheetFinder);
+
+    // 우측 스와이프: 반대편으로 확장되거나 닫히지 않음
+    await tester.drag(listFinder, const Offset(180, 0));
+    await tester.pumpAndSettle();
+    expect(sheetFinder, findsOneWidget);
+    expect(tester.getRect(sheetFinder), initialRect);
+
+    // 좌측 스와이프: 본문을 밀어 즉시 닫힘
+    await tester.drag(listFinder, const Offset(-200, 0));
+    await tester.pumpAndSettle();
+    expect(sheetFinder, findsNothing);
+  });
+
+  testWidgets('좌측 사이드 팝업은 상단 상태바(padding.top) 영역을 침범하지 않는다',
+      (tester) async {
+    final controller = PlateSidePopupController();
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(
+          size: Size(400, 800),
+          padding: EdgeInsets.only(top: 44),
+        ),
+        child: MaterialApp(
+          home: PlateSidePopupHost(
+            controller: controller,
+            child: const Scaffold(body: SizedBox.expand()),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    controller.open(
+      PlateSidePopupRequest(
+        title: '식단 달력',
+        builder: (_, _) => const SizedBox.expand(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final rect = tester.getRect(find.byKey(const Key('plate_side_popup_sheet')));
+    expect(rect.top, 44.0);
+    expect(rect.bottom, 600.0);
+  });
+
+  test('과거 날짜에서 addMealToToday를 호출하면 오늘 날짜에만 추가된다', () async {
+    final settings = DietSettings();
+    final todayStr = settings.resolveLogicalDate(DateTime.now());
+    final today = _parseDate(todayStr);
+    final yesterdayStr =
+        _formatDateKey(DateTime(today.year, today.month, today.day - 1));
+
+    final logController = DietLogController(
+      initialDate: yesterdayStr,
+      initialSettings: settings,
+    );
+    addTearDown(logController.dispose);
+
+    await logController.addMeal(
+      name: '어제 저녁',
+      nutrition: const MealNutrition(calories: 600),
+      currentSettings: settings,
+    );
+
+    final added = await logController.addMealToToday(
+      name: '어제 저녁',
+      nutrition: const MealNutrition(calories: 600),
+      currentSettings: settings,
+    );
+
+    expect(added.date, todayStr);
+    expect(logController.selectedDate, yesterdayStr);
+    expect(logController.entries.length, 1);
+    expect(logController.dailySummaries[todayStr]?.mealCount, 1);
+    expect(logController.dailySummaries[todayStr]?.totalCalories, 600);
+
+    await logController.loadDate(todayStr, settings);
+    expect(logController.entries.length, 1);
+    expect(logController.entries.first.name, '어제 저녁');
+    expect(logController.entries.first.date, todayStr);
   });
 }

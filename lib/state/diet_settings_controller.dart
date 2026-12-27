@@ -1,11 +1,16 @@
 import 'dart:convert';
-import 'package:material_ui/material_ui.dart';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+
 import '../models/diet_settings.dart';
+import '../models/meal_nutrition.dart';
+import '../models/nutrient_type.dart';
 import '../services/app_services.dart';
 import '../services/preferences_service.dart';
 import 'safe_change_notifier.dart';
 
-/// 식단 설정 상태 관리 및 유효성(비율 합 100%, 오차율 불변식 등) + 영속화 컨트롤러
+/// 식단 설정 상태 관리 및 칼로리 우선 범위 제약 + 영속화 컨트롤러
 class DietSettingsController extends ChangeNotifier with SafeChangeNotifier {
   DietSettingsController({PreferencesService? preferences})
       : _preferences = preferences ??
@@ -17,130 +22,254 @@ class DietSettingsController extends ChangeNotifier with SafeChangeNotifier {
 
   final PreferencesService? _preferences;
   late DietSettings _settings;
+  bool _isBulkReplacing = false;
+  bool _hasUnpersistedChanges = false;
 
   DietSettings get settings => _settings;
 
+  /// 백업 복원·초기화 진행 중 여부 (외부 `syncLiveSettings` 레이스 차단용)
+  bool get isBulkReplacing => _isBulkReplacing;
+
+  static double _round1(double v) => MealNutrition.roundToDecimalPlaces(v, 1);
+
   DietSettings _loadInitial() {
     final raw = _preferences?.getString(PreferenceKeys.dietSettingsJson);
-    if (raw == null || raw.isEmpty) return DietSettings();
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is Map<String, dynamic>) {
-        return DietSettings.fromJson(decoded);
-      }
-    } catch (_) {
-      // 손상된 JSON 시 기본 설정으로 복구
-    }
-    return DietSettings();
+    return DietSettings.tryParseJson(raw) ?? DietSettings();
   }
 
-  Future<void> _commit(DietSettings next) async {
-    _settings = next;
-    safeNotify();
+  Future<void> _commit(DietSettings next, {bool persist = true}) async {
+    final sanitized = next.sanitized();
+    final changed = sanitized != _settings;
+    if (changed) {
+      _settings = sanitized;
+      safeNotify();
+    }
+    if (!persist) {
+      if (changed) _hasUnpersistedChanges = true;
+      return;
+    }
+    if (!changed && !_hasUnpersistedChanges) return;
+    _hasUnpersistedChanges = false;
     await _preferences?.setString(
       PreferenceKeys.dietSettingsJson,
-      jsonEncode(next.toJson()),
+      jsonEncode(sanitized.toJson()),
     );
   }
 
-  Future<void> setTargetCalories(int calories) {
-    final clamped = calories.clamp(100, 20000);
-    if (clamped == _settings.targetCalories) return Future.value();
-    return _commit(_settings.copyWith(targetCalories: clamped));
-  }
-
-  /// 탄/단/지 비율을 합계 100%로 정규화해 저장
-  Future<void> setMacroRatios({
-    required int carbs,
-    required int protein,
-    required int fat,
+  /// 칼로리 최소/최대 범위 변경 (scaleMacros=true 시 탄·단·지 및 하위 영양소를 비례 스케일)
+  Future<void> setCalorieRange({
+    int? min,
+    int? max,
+    bool scaleMacros = true,
   }) {
-    final normalized = DietSettings.normalizeMacroRatios(
-      carbs: carbs,
-      protein: protein,
-      fat: fat,
-    );
+    final nextMax = (max ?? _settings.maxCalories)
+        .clamp(DietSettings.minCaloriesLimit, DietSettings.maxCaloriesLimit);
+    final nextMin = (min ?? _settings.minCalories).clamp(0, nextMax);
 
-    if (normalized.carbs == _settings.carbsPercent &&
-        normalized.protein == _settings.proteinPercent &&
-        normalized.fat == _settings.fatPercent) {
-      return Future.value();
+    if (!scaleMacros) {
+      return _commit(
+        _settings.copyWith(minCalories: nextMin, maxCalories: nextMax),
+      );
     }
 
-    return _commit(
-      _settings.copyWith(
-        carbsPercent: normalized.carbs,
-        proteinPercent: normalized.protein,
-        fatPercent: normalized.fat,
-      ),
+    final prevMax = _settings.maxCalories;
+    final prevMin = _settings.minCalories;
+    final maxScale = prevMax > 0 ? nextMax / prevMax : 1.0;
+    final minScale = prevMin > 0
+        ? (nextMin > 0 ? nextMin / prevMin : 0.0)
+        : 0.0;
+    final targetMinRatio = nextMax > 0 ? nextMin / nextMax : 0.0;
+
+    final nextRanges = Map<NutrientType, NutrientRange>.from(
+      _settings.nutrientRanges,
     );
-  }
 
-  /// 기본 3:2:1 (50% / 33% / 17%) 비율로 초기화
-  Future<void> resetMacroRatiosToDefault() {
-    return setMacroRatios(carbs: 50, protein: 33, fat: 17);
-  }
-
-  Future<void> setSugarRatio(int percent) {
-    final clamped = percent.clamp(0, 100);
-    if (clamped == _settings.sugarPercentOfCarbs) return Future.value();
-    return _commit(_settings.copyWith(sugarPercentOfCarbs: clamped));
-  }
-
-  Future<void> setFatSubRatios({int? saturated, int? trans}) {
-    var sat = (saturated ?? _settings.saturatedPercentOfFat).clamp(0, 100);
-    var tr = (trans ?? _settings.transPercentOfFat).clamp(0, 100);
-
-    // 포화지방 + 트랜스지방 합은 100%를 초과할 수 없음
-    if (sat + tr > 100) {
-      if (saturated != null && trans == null) {
-        tr = 100 - sat;
-      } else if (trans != null && saturated == null) {
-        sat = 100 - tr;
+    for (final type in DietSettings.simpleNutrients) {
+      final cur = _settings.rangeFor(type);
+      final scaledMax = _round1(cur.max * maxScale);
+      final double scaledMin;
+      if (cur.min <= 0) {
+        scaledMin = 0.0;
+      } else if (prevMin <= 0 && nextMin > 0) {
+        scaledMin = _round1((scaledMax * targetMinRatio).clamp(0.0, scaledMax));
       } else {
-        tr = 100 - sat;
+        scaledMin = _round1((cur.min * minScale).clamp(0.0, scaledMax));
+      }
+      nextRanges[type] = NutrientRange(min: scaledMin, max: scaledMax);
+    }
+
+    // 하위 영양소도 부모 max 변화에 비례해 조정
+    final oldCarbsMax = _settings.rangeFor(NutrientType.carbs).max;
+    final newCarbsMax = nextRanges[NutrientType.carbs]!.max;
+    if (oldCarbsMax > 0) {
+      final sugarScale = newCarbsMax / oldCarbsMax;
+      final curSugar = _settings.rangeFor(NutrientType.sugar);
+      nextRanges[NutrientType.sugar] = NutrientRange(
+        min: _round1(curSugar.min * sugarScale),
+        max: _round1(curSugar.max * sugarScale),
+      );
+    }
+    final oldFatMax = _settings.rangeFor(NutrientType.fat).max;
+    final newFatMax = nextRanges[NutrientType.fat]!.max;
+    if (oldFatMax > 0) {
+      final fatScale = newFatMax / oldFatMax;
+      for (final sub in [NutrientType.saturatedFat, NutrientType.transFat]) {
+        final cur = _settings.rangeFor(sub);
+        nextRanges[sub] = NutrientRange(
+          min: _round1(cur.min * fatScale),
+          max: _round1(cur.max * fatScale),
+        );
       }
     }
 
-    if (sat == _settings.saturatedPercentOfFat &&
-        tr == _settings.transPercentOfFat) {
-      return Future.value();
-    }
-
     return _commit(
       _settings.copyWith(
-        saturatedPercentOfFat: sat,
-        transPercentOfFat: tr,
+        minCalories: nextMin,
+        maxCalories: nextMax,
+        nutrientRanges: nextRanges,
       ),
     );
   }
 
-  /// 허용 오차율 설정 (0~50%, 절대 경고 오차율을 초과할 수 없음)
-  Future<void> setTolerancePercent(int percent) {
-    final clamped = percent.clamp(0, 50);
-    final capped = clamped > _settings.warningPercent
-        ? _settings.warningPercent
-        : clamped;
-    if (capped == _settings.tolerancePercent) return Future.value();
-    return _commit(_settings.copyWith(tolerancePercent: capped));
+  /// 최대 칼로리 기준 편의 범위 설정 (±5%, ±10%, 단일값, 상한만 0~)
+  Future<void> applyCalorieSpread({
+    double? spreadPercent,
+    bool upperOnly = false,
+  }) {
+    final maxCal = _settings.maxCalories;
+    if (upperOnly) {
+      return setCalorieRange(min: 0, max: maxCal, scaleMacros: false);
+    }
+    if (spreadPercent == null || !spreadPercent.isFinite || spreadPercent <= 0) {
+      return setCalorieRange(min: maxCal, max: maxCal, scaleMacros: true);
+    }
+    final safeSpread = spreadPercent.clamp(0.0, 99.0);
+    final ratio = (1.0 - safeSpread / 100.0) / (1.0 + safeSpread / 100.0);
+    final nextMin = (maxCal * ratio).round().clamp(0, maxCal);
+    return setCalorieRange(min: nextMin, max: maxCal, scaleMacros: true);
   }
 
-  /// 경고 오차율 설정 (0~50%, 허용 오차율보다 작아지면 허용 오차율도 함께 낮춤)
-  Future<void> setWarningPercent(int percent) {
-    final clamped = percent.clamp(0, 50);
-    final nextTolerance = _settings.tolerancePercent > clamped
-        ? clamped
-        : _settings.tolerancePercent;
-    if (clamped == _settings.warningPercent &&
-        nextTolerance == _settings.tolerancePercent) {
+  /// 특정 영양소의 최소/최대 목표치 설정 (칼로리 우선 상한 & 부모-자식/형제 불변식 적용)
+  /// - [persist]가 false면 메모리 상태만 즉시 갱신해 드래그 중 실시간 연동을 지원하고 디스크 저장은 지연한다.
+  Future<void> setNutrientRange(
+    NutrientType type, {
+    double? min,
+    double? max,
+    bool persist = true,
+  }) {
+    if ((min != null && !min.isFinite) || (max != null && !max.isFinite)) {
       return Future.value();
     }
-    return _commit(
-      _settings.copyWith(
-        warningPercent: clamped,
-        tolerancePercent: nextTolerance,
-      ),
+    final current = _settings.rangeFor(type);
+    final cap = _settings.maxAllowedGramsFor(type);
+
+    final rawMax = max ?? current.max;
+    var nextMax = MealNutrition.floorToDecimalPlaces(rawMax.clamp(0.0, cap), 1);
+    var nextMin = _round1((min ?? current.min).clamp(0.0, cap));
+
+    if (min != null && max == null && nextMin > nextMax) {
+      nextMax = nextMin;
+    } else if (nextMin > nextMax) {
+      nextMin = nextMax;
+    }
+
+    final nextRanges = Map<NutrientType, NutrientRange>.from(
+      _settings.nutrientRanges,
     );
+    nextRanges[type] = NutrientRange(min: nextMin, max: nextMax);
+
+    return _commit(
+      _settings.copyWith(nutrientRanges: nextRanges),
+      persist: persist,
+    );
+  }
+
+  /// 퍼센트(%) 단위로 영양소 최소/최대 목표치 설정
+  Future<void> setNutrientRangeByPercent(
+    NutrientType type, {
+    double? minPercent,
+    double? maxPercent,
+  }) {
+    if ((minPercent != null && !minPercent.isFinite) ||
+        (maxPercent != null && !maxPercent.isFinite)) {
+      return Future.value();
+    }
+    if (!_settings.supportsPercentInput(type)) return Future.value();
+    final base = _settings.percentBaseFor(type);
+    if (base <= 0) return Future.value();
+    final nextMin = minPercent != null
+        ? _round1(base * minPercent.clamp(0.0, 100.0) / 100.0)
+        : null;
+    final nextMax = maxPercent != null
+        ? _round1(base * maxPercent.clamp(0.0, 100.0) / 100.0)
+        : null;
+    return setNutrientRange(type, min: nextMin, max: nextMax);
+  }
+
+  /// 탄·단·지 비율 프리셋을 현재 칼로리 최소/최대 범위에 일괄 적용
+  Future<void> applyMacroPreset({
+    required int carbsPercent,
+    required int proteinPercent,
+    required int fatPercent,
+  }) {
+    final safeC = math.max(0, carbsPercent);
+    final safeP = math.max(0, proteinPercent);
+    final safeF = math.max(0, fatPercent);
+    final sum = math.max(1, safeC + safeP + safeF);
+    final cPct = safeC / sum;
+    final pPct = safeP / sum;
+    final fPct = safeF / sum;
+
+    final minCal = _settings.minCalories;
+    final maxCal = _settings.maxCalories;
+    final nextRanges = Map<NutrientType, NutrientRange>.from(
+      _settings.nutrientRanges,
+    );
+
+    nextRanges[NutrientType.carbs] = NutrientRange(
+      min: _round1((minCal * cPct) / 4.0),
+      max: _round1((maxCal * cPct) / 4.0),
+    );
+    nextRanges[NutrientType.protein] = NutrientRange(
+      min: _round1((minCal * pPct) / 4.0),
+      max: _round1((maxCal * pPct) / 4.0),
+    );
+    nextRanges[NutrientType.fat] = NutrientRange(
+      min: _round1((minCal * fPct) / 9.0),
+      max: _round1((maxCal * fPct) / 9.0),
+    );
+
+    return _commit(_settings.copyWith(nutrientRanges: nextRanges));
+  }
+
+  /// 당류·포화·트랜스·나트륨·콜레스테롤을 권장 상한값으로 초기화
+  Future<void> applyRecommendedSubAndMicroLimits() {
+    final cMax = _settings.rangeFor(NutrientType.carbs).max;
+    final fMax = _settings.rangeFor(NutrientType.fat).max;
+    final nextRanges = Map<NutrientType, NutrientRange>.from(
+      _settings.nutrientRanges,
+    );
+    nextRanges[NutrientType.sugar] = NutrientRange(
+      min: 0,
+      max: _round1(cMax * DietSettings.defaultSugarPercentOfCarbs / 100.0),
+    );
+    nextRanges[NutrientType.saturatedFat] = NutrientRange(
+      min: 0,
+      max: _round1(fMax * DietSettings.defaultSaturatedPercentOfFat / 100.0),
+    );
+    nextRanges[NutrientType.transFat] = NutrientRange(
+      min: 0,
+      max: _round1(fMax * DietSettings.defaultTransPercentOfFat / 100.0),
+    );
+    nextRanges[NutrientType.sodium] = const NutrientRange(
+      min: 0,
+      max: DietSettings.defaultSodiumMax,
+    );
+    nextRanges[NutrientType.cholesterol] = const NutrientRange(
+      min: 0,
+      max: DietSettings.defaultCholesterolMax,
+    );
+    return _commit(_settings.copyWith(nutrientRanges: nextRanges));
   }
 
   Future<void> setResetTime({required int hour, int minute = 0}) {
@@ -163,7 +292,50 @@ class DietSettingsController extends ChangeNotifier with SafeChangeNotifier {
     return _commit(_settings.copyWith(enabledNutrients: nextNutrients));
   }
 
-  Future<void> replaceSettings(DietSettings next) {
-    return _commit(next.sanitized());
+  Future<void> replaceSettings(DietSettings next) async {
+    _isBulkReplacing = true;
+    try {
+      await _commit(next.sanitized());
+    } finally {
+      _isBulkReplacing = false;
+    }
+  }
+
+  /// 식단 목표·리셋 시간·표시 모드를 기본값으로 초기화하고 저장소에도 강제 덮어쓰기
+  Future<void> resetToDefault() async {
+    _isBulkReplacing = true;
+    try {
+      final defaults = DietSettings().sanitized();
+      _hasUnpersistedChanges = false;
+      _settings = defaults;
+      safeNotify();
+      await _preferences?.setString(
+        PreferenceKeys.dietSettingsJson,
+        jsonEncode(defaults.toJson()),
+      );
+    } finally {
+      _isBulkReplacing = false;
+    }
+  }
+
+  /// 현재 칼로리 범위 기준 기본 영양소 목표로 초기화
+  Future<void> resetNutrientRanges() {
+    final defaults = DietSettings(
+      minCalories: _settings.minCalories,
+      maxCalories: _settings.maxCalories,
+    ).sanitized();
+    return _commit(_settings.copyWith(nutrientRanges: defaults.nutrientRanges));
+  }
+
+  /// 현재 영양소 목표가 현재 칼로리 범위 기준 기본값과 다른지 여부
+  bool get hasCustomNutrientRanges {
+    final defaults = DietSettings(
+      minCalories: _settings.minCalories,
+      maxCalories: _settings.maxCalories,
+    ).sanitized();
+    for (final type in NutrientType.values) {
+      if (_settings.rangeFor(type) != defaults.rangeFor(type)) return true;
+    }
+    return false;
   }
 }

@@ -6,15 +6,18 @@ import 'package:material_ui/material_ui.dart';
 import '../../models/diet_settings.dart';
 import '../../models/favorite_folder.dart';
 import '../../models/favorite_meal.dart';
+import '../../services/app_logger.dart';
 import '../../state/favorite_meal_controller.dart';
 import '../../state/popup_controller.dart';
+import '../../theme/app_colors.dart';
 import '../../theme/app_motion.dart';
 import '../../theme/app_spacing.dart';
 import '../common/icons/folder_plus_corner_icon.dart';
 import '../common/plate_confirm_dialog.dart';
-import '../common/plate_input_dialog.dart';
+import 'favorites/favorite_folder_dialog.dart';
 import '../common/plate_popup.dart';
 import '../common/plate_toast.dart';
+import '../common/plate_ui_primitives.dart';
 import 'favorites/favorite_bottom_action_bar.dart';
 import 'favorites/favorite_context_menu.dart';
 import 'favorites/favorite_drag_overlay.dart';
@@ -69,9 +72,6 @@ class _FavoriteMealsPopupState extends State<FavoriteMealsPopup>
   bool _isSelectionMode = false;
   final Set<String> _selectedIds = {};
 
-  // 스와이프 중인 항목별 방향(배경색 제어용)
-  final Map<String, DismissDirection?> _swipeDirections = {};
-
   // 꾹 누르기 / 드래그 / 인라인 드롭다운 상태
   bool _isLongPressHeld = false;
   bool _isDragging = false;
@@ -79,7 +79,8 @@ class _FavoriteMealsPopupState extends State<FavoriteMealsPopup>
   double _draggedItemHeight = 72.0;
   double _dragListOriginY = 0.0;
   Offset? _dragStartGlobal;
-  Offset? _dragCurrentGlobal;
+  final ValueNotifier<Offset?> _dragCurrentGlobal =
+      ValueNotifier<Offset?>(null);
   List<String> _draggingIds = const [];
   FavoriteMeal? _longPressAnchorFav;
   FavoriteFolder? _longPressAnchorFolder;
@@ -110,7 +111,14 @@ class _FavoriteMealsPopupState extends State<FavoriteMealsPopup>
     _slideController = AnimationController(
       vsync: this,
       duration: AppMotion.page,
-    );
+    )..addStatusListener((status) {
+        if (status == AnimationStatus.dismissed &&
+            _activeFolderId == null &&
+            _displayedFolderId != null &&
+            mounted) {
+          setState(() => _displayedFolderId = null);
+        }
+      });
     _slideCurve = CurvedAnimation(
       parent: _slideController,
       curve: AppMotion.standardCurve,
@@ -133,8 +141,24 @@ class _FavoriteMealsPopupState extends State<FavoriteMealsPopup>
     final validMealIds = widget.controller.favorites.map((m) => m.id).toSet();
     _folderKeys.removeWhere((id, _) => !validFolderIds.contains(id));
     _itemKeys.removeWhere((id, _) => !validMealIds.contains(id));
-    _swipeDirections.removeWhere((id, _) => !validMealIds.contains(id));
+    final prevSelectedLen = _selectedIds.length;
     _selectedIds.removeWhere((id) => !validMealIds.contains(id));
+    var shouldRebuild = _selectedIds.length != prevSelectedLen;
+
+    if (_contextMenuFav != null && !validMealIds.contains(_contextMenuFav!.id)) {
+      _contextMenuFav = null;
+      _contextMenuAnchorGlobal = null;
+      shouldRebuild = true;
+    }
+    if (_contextMenuFolder != null &&
+        !validFolderIds.contains(_contextMenuFolder!.id)) {
+      _contextMenuFolder = null;
+      _contextMenuAnchorGlobal = null;
+      shouldRebuild = true;
+    }
+    if (shouldRebuild && mounted) {
+      setState(() {});
+    }
 
     if (_activeFolderId != null && !validFolderIds.contains(_activeFolderId)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -189,6 +213,7 @@ class _FavoriteMealsPopupState extends State<FavoriteMealsPopup>
     _popupController?.clearBackHandler(_handleSystemBack);
     _slideCurve.dispose();
     _slideController.dispose();
+    _dragCurrentGlobal.dispose();
     super.dispose();
   }
 
@@ -250,6 +275,9 @@ class _FavoriteMealsPopupState extends State<FavoriteMealsPopup>
       if (mounted) {
         widget.onClose();
       }
+    } catch (e) {
+      AppLogger.error('즐겨찾기 식단 추가 실패: $e');
+      PlateToast.error('식단을 추가하지 못했습니다');
     } finally {
       if (mounted) {
         setState(() => _isSubmitting = false);
@@ -286,15 +314,15 @@ class _FavoriteMealsPopupState extends State<FavoriteMealsPopup>
       return;
     }
     _folderIconController.startAnimation();
-    final name = await showPlateInputDialog(
+    final result = await showFavoriteFolderDialog(
       context,
       title: '새 폴더',
-      hintText: '폴더 이름을 입력하세요',
-      maxLength: 24,
-      emptyErrorText: '폴더 이름을 입력해 주세요.',
     );
-    if (!mounted || name == null) return;
-    final created = await widget.controller.addFolder(name);
+    if (!mounted || result == null) return;
+    final created = await widget.controller.addFolder(
+      result.name,
+      color: result.color,
+    );
     if (!mounted) return;
     if (created == null) {
       PlateToast.warning(
@@ -302,7 +330,7 @@ class _FavoriteMealsPopupState extends State<FavoriteMealsPopup>
       );
       return;
     }
-    PlateToast.success('$name 폴더 추가됨');
+    PlateToast.success('${result.name} 폴더 추가됨');
   }
 
   List<FavoriteMeal> _currentSectionMeals() {
@@ -359,10 +387,10 @@ class _FavoriteMealsPopupState extends State<FavoriteMealsPopup>
       }
     }
 
+    _dragCurrentGlobal.value = details.globalPosition;
     setState(() {
       _isLongPressHeld = true;
       _dragStartGlobal = details.globalPosition;
-      _dragCurrentGlobal = details.globalPosition;
       _isDragging = false;
       _isHoveringFolderOut = false;
       _draggedItemHeight = measuredHeight;
@@ -398,10 +426,10 @@ class _FavoriteMealsPopupState extends State<FavoriteMealsPopup>
     final initialRemainingIndex =
         folders.indexWhere((f) => f.id == folder.id).clamp(0, folders.length);
 
+    _dragCurrentGlobal.value = details.globalPosition;
     setState(() {
       _isLongPressHeld = true;
       _dragStartGlobal = details.globalPosition;
-      _dragCurrentGlobal = details.globalPosition;
       _isDragging = false;
       _isHoveringFolderOut = false;
       _draggedItemHeight = measuredHeight;
@@ -438,8 +466,14 @@ class _FavoriteMealsPopupState extends State<FavoriteMealsPopup>
           .clamp(0, remainingCount);
     }
 
+    _dragCurrentGlobal.value = current;
+    final stateChanged = nextDragging != _isDragging ||
+        nextFolderDropIndex != _folderDropTargetIndex ||
+        _hoveredFolderId != null ||
+        (nextDragging && _contextMenuFolder != null);
+    if (!stateChanged) return;
+
     setState(() {
-      _dragCurrentGlobal = current;
       _isDragging = nextDragging;
       if (nextDragging) {
         _contextMenuFolder = null;
@@ -530,8 +564,15 @@ class _FavoriteMealsPopupState extends State<FavoriteMealsPopup>
       }
     }
 
+    _dragCurrentGlobal.value = current;
+    final stateChanged = nextDragging != _isDragging ||
+        nextHoveredFolder != _hoveredFolderId ||
+        nextHoveringFolderOut != _isHoveringFolderOut ||
+        nextDropIndex != _dropTargetIndex ||
+        (nextDragging && _contextMenuFav != null);
+    if (!stateChanged) return;
+
     setState(() {
-      _dragCurrentGlobal = current;
       _isDragging = nextDragging;
       if (nextDragging) {
         _contextMenuFav = null;
@@ -615,12 +656,12 @@ class _FavoriteMealsPopupState extends State<FavoriteMealsPopup>
   }
 
   void _resetDragState() {
+    _dragCurrentGlobal.value = null;
     setState(() {
       _isLongPressHeld = false;
       _isDragging = false;
       _isHoveringFolderOut = false;
       _dragStartGlobal = null;
-      _dragCurrentGlobal = null;
       _draggingIds = const [];
       _longPressAnchorFav = null;
       _longPressAnchorFolder = null;
@@ -641,18 +682,24 @@ class _FavoriteMealsPopupState extends State<FavoriteMealsPopup>
       case FavoriteLongPressAction.select:
         return;
       case FavoriteLongPressAction.edit:
-        final nextName = await showPlateInputDialog(
+        final result = await showFavoriteFolderDialog(
           context,
-          title: '폴더 이름 수정',
-          hintText: '폴더 이름을 입력하세요',
-          initialValue: folder.name,
-          maxLength: 24,
-          emptyErrorText: '폴더 이름을 입력해 주세요.',
+          title: '폴더 수정',
+          initialName: folder.name,
+          initialColor: folder.color,
         );
-        if (!mounted || nextName == null || nextName == folder.name) return;
-        await widget.controller.renameFolder(folder.id, nextName);
+        if (!mounted ||
+            result == null ||
+            (result.name == folder.name && result.color == folder.color)) {
+          return;
+        }
+        await widget.controller.updateFolder(
+          folder.id,
+          name: result.name,
+          color: result.color,
+        );
         if (!mounted) return;
-        PlateToast.success('폴더 이름이 변경되었습니다');
+        PlateToast.success('폴더가 수정되었습니다');
       case FavoriteLongPressAction.delete:
         final count = widget.controller.favoritesInFolder(folder.id).length;
         final message = count > 0
@@ -723,139 +770,166 @@ class _FavoriteMealsPopupState extends State<FavoriteMealsPopup>
             final folderItems = folderTarget != null
                 ? widget.controller.favoritesInFolder(folderTarget.id)
                 : const <FavoriteMeal>[];
-            final validSelectedCount = widget.controller.favorites
-                .where((e) => _selectedIds.contains(e.id))
-                .length;
+            final folderCounts = <String, int>{};
+            var validSelectedCount = 0;
+            for (final fav in widget.controller.favorites) {
+              final fId = fav.folderId;
+              if (fId != null) {
+                folderCounts[fId] = (folderCounts[fId] ?? 0) + 1;
+              }
+              if (_selectedIds.contains(fav.id)) {
+                validSelectedCount++;
+              }
+            }
+            final draggingIdSet = _draggingIds.toSet();
 
-            return Column(
+            final rootSection = RepaintBoundary(
+              child: KeyedSubtree(
+                key: const Key('favorite_root_section'),
+                child: FavoriteRootSection(
+                  folders: folders,
+                  rootFavorites: rootFavorites,
+                  isDraggingFolder:
+                      _isDragging && _longPressAnchorFolder != null,
+                  isDraggingMeal: _isDragging &&
+                      _longPressAnchorFav != null &&
+                      _activeFolderId == null,
+                  draggingIds: draggingIdSet,
+                  draggingFolderId: _longPressAnchorFolder?.id,
+                  hoveredFolderId: _hoveredFolderId,
+                  dropTargetIndex: _dropTargetIndex,
+                  folderDropTargetIndex: _folderDropTargetIndex,
+                  draggedItemHeight: _draggedItemHeight,
+                  bottomPadding: 88.0,
+                  buildFolderTile: (folder, radius) => FavoriteFolderTile(
+                    folderKey: _keyForFolder(folder.id),
+                    folder: folder,
+                    itemCount: folderCounts[folder.id] ?? 0,
+                    borderRadius: radius,
+                    isDropHovered: _isDragging &&
+                        _longPressAnchorFav != null &&
+                        _hoveredFolderId == folder.id,
+                    isLifted: _isLongPressHeld &&
+                        !_isDragging &&
+                        _longPressAnchorFolder?.id == folder.id,
+                    onTap: () => _openFolder(folder),
+                    onLongPressStart: (details) => _handleFolderLongPressStart(
+                      folder,
+                      details,
+                    ),
+                    onLongPressMoveUpdate: _handleFolderLongPressMoveUpdate,
+                    onLongPressEnd: _handleFolderLongPressEnd,
+                    onLongPressCancel: _resetDragState,
+                  ),
+                  buildMealTile: _buildMealTile,
+                ),
+              ),
+            );
+
+            final folderSection = RepaintBoundary(
+              child: KeyedSubtree(
+                key: const Key('favorite_folder_section'),
+                child: folderTarget == null
+                    ? const SizedBox.shrink()
+                    : FavoriteFolderSection(
+                        folderHeaderKey: _folderHeaderKey,
+                        folder: folderTarget,
+                        items: folderItems,
+                        isDraggingMealInFolder: _isDragging &&
+                            _longPressAnchorFav != null &&
+                            _activeFolderId != null,
+                        isHoveringFolderOut: _isHoveringFolderOut,
+                        draggingIds: draggingIdSet,
+                        dropTargetIndex: _dropTargetIndex,
+                        draggedItemHeight: _draggedItemHeight,
+                        bottomPadding: 88.0,
+                        onCloseFolder: _closeFolder,
+                        buildMealTile: _buildMealTile,
+                      ),
+              ),
+            );
+
+            return Stack(
+              fit: StackFit.expand,
               children: [
-                Expanded(
-                  child: ClipRect(
-                    child: AnimatedBuilder(
-                      animation: _slideCurve,
-                      builder: (context, _) {
-                        final t = _slideCurve.value;
-                        return Stack(
-                          children: [
-                            // 1. 좌측 루트 목록 섹션
+                ClipRect(
+                  child: AnimatedBuilder(
+                    animation: _slideCurve,
+                    builder: (context, _) {
+                      final t = _slideCurve.value;
+                      return Stack(
+                        children: [
+                          // 1. 좌측 루트 목록 섹션
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              ignoring: t > 0.5,
+                              child: FractionalTranslation(
+                                translation: Offset(-t, 0),
+                                child: rootSection,
+                              ),
+                            ),
+                          ),
+
+                          // 2. 우측 폴더 내부 목록 섹션
+                          if (t > 0.0 || _activeFolderId != null)
                             Positioned.fill(
                               child: IgnorePointer(
-                                ignoring: t > 0.5,
+                                ignoring: t <= 0.5,
                                 child: FractionalTranslation(
-                                  translation: Offset(-t, 0),
-                                  child: KeyedSubtree(
-                                    key: const Key('favorite_root_section'),
-                                    child: FavoriteRootSection(
-                                      folders: folders,
-                                      rootFavorites: rootFavorites,
-                                      isDraggingFolder: _isDragging &&
-                                          _longPressAnchorFolder != null,
-                                      isDraggingMeal: _isDragging &&
-                                          _longPressAnchorFav != null &&
-                                          _activeFolderId == null,
-                                      draggingIds: _draggingIds.toSet(),
-                                      draggingFolderId:
-                                          _longPressAnchorFolder?.id,
-                                      hoveredFolderId: _hoveredFolderId,
-                                      dropTargetIndex: _dropTargetIndex,
-                                      folderDropTargetIndex:
-                                          _folderDropTargetIndex,
-                                      draggedItemHeight: _draggedItemHeight,
-                                      buildFolderTile: (folder, radius) {
-                                        final count = widget.controller
-                                            .favoritesInFolder(folder.id)
-                                            .length;
-                                        return FavoriteFolderTile(
-                                          folderKey: _keyForFolder(folder.id),
-                                          folder: folder,
-                                          itemCount: count,
-                                          borderRadius: radius,
-                                          isDropHovered: _isDragging &&
-                                              _longPressAnchorFav != null &&
-                                              _hoveredFolderId == folder.id,
-                                          isBeingDragged: _isDragging &&
-                                              _longPressAnchorFolder?.id ==
-                                                  folder.id,
-                                          isLifted: _isLongPressHeld &&
-                                              !_isDragging &&
-                                              _longPressAnchorFolder?.id ==
-                                                  folder.id,
-                                          onTap: () => _openFolder(folder),
-                                          onLongPressStart: (details) =>
-                                              _handleFolderLongPressStart(
-                                            folder,
-                                            details,
-                                          ),
-                                          onLongPressMoveUpdate:
-                                              _handleFolderLongPressMoveUpdate,
-                                          onLongPressEnd:
-                                              _handleFolderLongPressEnd,
-                                          onLongPressCancel: _resetDragState,
-                                        );
-                                      },
-                                      buildMealTile: _buildMealTile,
-                                    ),
-                                  ),
+                                  translation: Offset(1.0 - t, 0),
+                                  child: folderSection,
                                 ),
                               ),
                             ),
-
-                            // 2. 우측 폴더 내부 목록 섹션
-                            if (t > 0.0 || _activeFolderId != null)
-                              Positioned.fill(
-                                child: IgnorePointer(
-                                  ignoring: t <= 0.5,
-                                  child: FractionalTranslation(
-                                    translation: Offset(1.0 - t, 0),
-                                    child: KeyedSubtree(
-                                      key: const Key('favorite_folder_section'),
-                                      child: folderTarget == null
-                                          ? const SizedBox.shrink()
-                                          : FavoriteFolderSection(
-                                              folderHeaderKey: _folderHeaderKey,
-                                              folder: folderTarget,
-                                              items: folderItems,
-                                              isDraggingMealInFolder:
-                                                  _isDragging &&
-                                                      _longPressAnchorFav !=
-                                                          null &&
-                                                      _activeFolderId != null,
-                                              isHoveringFolderOut:
-                                                  _isHoveringFolderOut,
-                                              draggingIds: _draggingIds.toSet(),
-                                              dropTargetIndex: _dropTargetIndex,
-                                              draggedItemHeight:
-                                                  _draggedItemHeight,
-                                              onCloseFolder: _closeFolder,
-                                              buildMealTile: _buildMealTile,
-                                            ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                          ],
-                        );
-                      },
-                    ),
+                        ],
+                      );
+                    },
                   ),
                 ),
-                FavoriteBottomActionBar(
-                  isSelectionMode: _isSelectionMode,
-                  inFolder: _activeFolderId != null,
-                  hasSelectedItems: validSelectedCount > 0,
-                  folderIconController: _folderIconController,
-                  onAddFolder: _handleAddFolder,
-                  onAddNewFavorite: () {
-                    if (widget.controller.isFavoritesFull) {
-                      PlateToast.warning(
-                        '즐겨찾기는 최대 ${FavoriteMealController.maxFavorites}개까지 저장할 수 있습니다',
-                      );
-                      return;
-                    }
-                    widget.onAddNewFavorite(_activeFolderId);
-                  },
-                  onMoveSelectedHere: _handleMoveSelectedHere,
-                  onCancelSelection: _exitSelectionMode,
+
+                // 하단 페이드 마스크 + 액션 바
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: Stack(
+                    alignment: Alignment.bottomCenter,
+                    children: [
+                      Positioned.fill(
+                        child: PlateEdgeFadeMask(
+                          key: const Key('favorite_bottom_fade'),
+                          color: AppColors.surface,
+                          colors: [
+                            AppColors.surface,
+                            AppColors.surface.withValues(alpha: 0.72),
+                            AppColors.surface.withValues(alpha: 0.0),
+                          ],
+                          stops: const [0.15, 0.65, 1.0],
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 28),
+                        child: FavoriteBottomActionBar(
+                          isSelectionMode: _isSelectionMode,
+                          inFolder: _activeFolderId != null,
+                          hasSelectedItems: validSelectedCount > 0,
+                          folderIconController: _folderIconController,
+                          onAddFolder: _handleAddFolder,
+                          onAddNewFavorite: () {
+                            if (widget.controller.isFavoritesFull) {
+                              PlateToast.warning(
+                                '즐겨찾기는 최대 ${FavoriteMealController.maxFavorites}개까지 저장할 수 있습니다',
+                              );
+                              return;
+                            }
+                            widget.onAddNewFavorite(_activeFolderId);
+                          },
+                          onMoveSelectedHere: _handleMoveSelectedHere,
+                          onCancelSelection: _exitSelectionMode,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             );
@@ -879,22 +953,31 @@ class _FavoriteMealsPopupState extends State<FavoriteMealsPopup>
             onMealAction: _handleContextMenuAction,
           ),
 
-        // 드래그 중 손가락을 따라다니는 고스트 카드
+        // 드래그 중 손가락을 따라다니는 고스트 카드 (Positioned.fill 내부 Transform.translate로 Stack relayout 방지)
         if (_isDragging &&
-            (_longPressAnchorFav != null || _longPressAnchorFolder != null) &&
-            _dragCurrentGlobal != null)
-          FavoriteDragGhost(
-            stackKey: _stackKey,
-            dragCurrentGlobal: _dragCurrentGlobal!,
-            settings: widget.settings,
-            folderAnchor: _longPressAnchorFolder,
-            folderItemCount: _longPressAnchorFolder != null
-                ? widget.controller
-                    .favoritesInFolder(_longPressAnchorFolder!.id)
-                    .length
-                : 0,
-            mealAnchor: _longPressAnchorFav,
-            draggingCount: _draggingIds.length,
+            (_longPressAnchorFav != null || _longPressAnchorFolder != null))
+          Positioned.fill(
+            child: IgnorePointer(
+              child: ValueListenableBuilder<Offset?>(
+                valueListenable: _dragCurrentGlobal,
+                builder: (context, dragOffset, _) {
+                  if (dragOffset == null) return const SizedBox.shrink();
+                  return FavoriteDragGhost(
+                    stackKey: _stackKey,
+                    dragCurrentGlobal: dragOffset,
+                    settings: widget.settings,
+                    folderAnchor: _longPressAnchorFolder,
+                    folderItemCount: _longPressAnchorFolder != null
+                        ? widget.controller
+                            .favoritesInFolder(_longPressAnchorFolder!.id)
+                            .length
+                        : 0,
+                    mealAnchor: _longPressAnchorFav,
+                    draggingCount: _draggingIds.length,
+                  );
+                },
+              ),
+            ),
           ),
       ],
     );
@@ -902,7 +985,6 @@ class _FavoriteMealsPopupState extends State<FavoriteMealsPopup>
 
   Widget _buildMealTile(FavoriteMeal fav, BorderRadius borderRadius) {
     final isSelected = _selectedIds.contains(fav.id);
-    final isBeingDragged = _isDragging && _draggingIds.contains(fav.id);
     final isLifted =
         _isLongPressHeld && !_isDragging && _draggingIds.contains(fav.id);
 
@@ -913,17 +995,17 @@ class _FavoriteMealsPopupState extends State<FavoriteMealsPopup>
       borderRadius: borderRadius,
       isSelectionMode: _isSelectionMode,
       isSelected: isSelected,
-      isBeingDragged: isBeingDragged,
       isLifted: isLifted,
       isDraggingAny: _isDragging,
       isSubmitting: _isSubmitting,
-      swipeDirection: _swipeDirections[fav.id],
-      onSwipeDirectionChanged: (next) {
-        setState(() => _swipeDirections[fav.id] = next);
-      },
-      onDismissDelete: () {
-        _swipeDirections.remove(fav.id);
-        widget.controller.removeFavorite(fav.id);
+      onDismissDelete: () async {
+        try {
+          await widget.controller.removeFavorite(fav.id);
+          PlateToast.show('즐겨찾기에서 삭제했습니다');
+        } catch (e) {
+          AppLogger.error('즐겨찾기 삭제 오류: $e');
+          PlateToast.error('즐겨찾기를 삭제하지 못했습니다');
+        }
       },
       onTap: () => _handleSelect(fav),
       onLongPressStart: (details) => _handleLongPressStart(fav, details),

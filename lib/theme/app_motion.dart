@@ -18,13 +18,6 @@ abstract final class AppMotion {
     damping: 34.0,
   );
 
-  /// 버튼 눌림/복귀 등 경쾌한 피드백 스프링 (k=500, c=18)
-  static const SpringDescription pressSpring = SpringDescription(
-    mass: 1.0,
-    stiffness: 500.0,
-    damping: 18.0,
-  );
-
   /// 슬롯/텍스트 교체 시 부드럽게 안착하는 스프링 (k=340, c=26)
   static const SpringDescription settleSpring = SpringDescription(
     mass: 1.0,
@@ -59,4 +52,50 @@ abstract final class AppMotion {
   static const Duration page = Duration(milliseconds: 280);
 
   static const Curve standardCurve = Curves.easeOutCubic;
+}
+
+/// 끝단 오버스크롤을 과하지 않게 억제하고 단단하게 원위치로 복귀시키는 공용 스크롤 물리
+class PlateScrollPhysics extends BouncingScrollPhysics {
+  const PlateScrollPhysics({super.parent});
+
+  @override
+  PlateScrollPhysics applyTo(ScrollPhysics? ancestor) {
+    return PlateScrollPhysics(parent: buildParent(ancestor));
+  }
+
+  @override
+  double frictionFactor(double overscrollFraction) {
+    return 0.22 * math.pow(1.0 - overscrollFraction, 2.5);
+  }
+
+  static final SpringDescription _spring = SpringDescription.withDampingRatio(
+    mass: 0.45,
+    stiffness: 260.0,
+    ratio: 1.05,
+  );
+
+  @override
+  SpringDescription get spring => _spring;
+}
+
+/// 앱 전역 스크롤에 단단한 탄성 물리([PlateScrollPhysics])를 일괄 적용하고
+/// 안드로이드 기본 스트레치/글로우 오버스크롤 중복 표시를 제거
+class PlateScrollBehavior extends MaterialScrollBehavior {
+  const PlateScrollBehavior();
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) {
+    return const PlateScrollPhysics(
+      parent: AlwaysScrollableScrollPhysics(),
+    );
+  }
+
+  @override
+  Widget buildOverscrollIndicator(
+    BuildContext context,
+    Widget child,
+    ScrollableDetails details,
+  ) {
+    return child;
+  }
 }
