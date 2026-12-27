@@ -38,6 +38,7 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        manifestPlaceholders["appName"] = "플레이트"
     }
 
     signingConfigs {
@@ -52,6 +53,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            manifestPlaceholders["appName"] = "플레이트 dev"
+        }
         release {
             // key.properties가 있으면 고정 릴리즈 키로 서명, 없으면 로컬 개발용 debug 키로 폴백
             signingConfig = if (hasReleaseKeystore) {
