@@ -2,7 +2,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// SharedPreferences 키 상수 중앙 관리 (예: 목표 칼로리, 사용자 설정 등)
 abstract final class PreferenceKeys {
-  static const String keepScreenOn = 'keep_screen_on';
   static const String dietSettingsJson = 'diet_settings_json';
   static const String geminiApiKey = 'gemini_api_key';
   static const String geminiModel = 'gemini_model';

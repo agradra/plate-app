@@ -31,31 +31,14 @@ void main() {
     expect(s.enabledNutrients.length, 8);
   });
 
-  test('칼로리 우선 제한 및 퍼센트/프리셋 변환이 정확히 동작한다', () async {
+  test('칼로리 우선 상한 제한이 정확히 동작한다', () async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await PreferencesService.init();
     final controller = DietSettingsController(preferences: prefs);
 
-    // 2000~2000 단일값 칼로리 설정
+    // 2000~2000 단일값 칼로리 설정 후 탄수화물 min 여유 확보
     await controller.setCalorieRange(min: 2000, max: 2000, scaleMacros: false);
-    await controller.applyMacroPreset(
-      carbsPercent: 50,
-      proteinPercent: 30,
-      fatPercent: 20,
-    );
-    expect(controller.settings.rangeFor(NutrientType.carbs).max, 250.0);
-    expect(controller.settings.rangeFor(NutrientType.protein).max, 150.0);
-    expect(controller.settings.rangeFor(NutrientType.fat).max, closeTo(44.4, 0.1));
-
-    // 탄수화물 min 여유를 확보한 뒤 퍼센트로 단백질 25%~35% 설정 (단일 기준 maxCalories=2000 -> 125~175g)
-    await controller.setNutrientRange(NutrientType.carbs, min: 100);
-    await controller.setNutrientRangeByPercent(
-      NutrientType.protein,
-      minPercent: 25,
-      maxPercent: 35,
-    );
-    expect(controller.settings.rangeFor(NutrientType.protein).min, 125.0);
-    expect(controller.settings.rangeFor(NutrientType.protein).max, 175.0);
+    await controller.setNutrientRange(NutrientType.carbs, min: 100, max: 250);
 
     // 칼로리 우선 상한: 단백질 최대를 9999g로 입력해도 남은 칼로리 예산(내림)으로 제한됨
     final cap = controller.settings.maxAllowedGramsFor(NutrientType.protein);
@@ -63,7 +46,7 @@ void main() {
     expect(controller.settings.rangeFor(NutrientType.protein).max, cap);
   });
 
-  test('교차 영양소 불변식·상한 내림·단일 퍼센트 기준·formatNumber 반올림이 정확하다', () {
+  test('교차 영양소 불변식·상한 내림·formatNumber 반올림이 정확하다', () {
     // 105 kcal / 9 = 11.666... -> 내림 11.6g (104.4 kcal <= 105 kcal)
     final small = DietSettings(
       minCalories: 0,
@@ -94,10 +77,6 @@ void main() {
           overConstrained.rangeFor(NutrientType.transFat).min,
       lessThanOrEqualTo(overConstrained.rangeFor(NutrientType.fat).max + 1e-6),
     );
-
-    // percentBaseFor는 maxCalories/kpg 단일 기준
-    final ranged = DietSettings(minCalories: 1000, maxCalories: 2000);
-    expect(ranged.percentBaseFor(NutrientType.carbs), 500.0);
 
     // NutrientFormatter.formatNumber(.95)는 '1.0'이 아닌 '1'로 포맷
     expect(NutrientFormatter.formatNumber(0.95), '1');

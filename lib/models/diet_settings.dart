@@ -295,26 +295,6 @@ class DietSettings {
     }
   }
 
-  /// 퍼센트 입력 지원 여부 (칼로리 매크로는 목표 칼로리 대비 %, 하위 영양소는 부모 max > 0일 때 대비 %)
-  bool supportsPercentInput(NutrientType type) {
-    if (type.hasCalories) return true;
-    final parent = type.parent;
-    return parent != null && rangeFor(parent).max > 0;
-  }
-
-  /// 퍼센트 기준 단일 분모 (칼로리 매크로는 maxCalories/kpg, 하위 영양소는 부모 max)
-  double percentBaseFor(NutrientType type) {
-    if (type.hasCalories) {
-      final kpg = kcalPerGram(type);
-      return kpg > 0 ? maxCalories / kpg : 0.0;
-    }
-    final parent = type.parent;
-    if (parent != null) {
-      return math.max(0.0, rangeFor(parent).max);
-    }
-    return 0.0;
-  }
-
   /// 현재 탄·단·지 최소/최대 합산 칼로리
   ({double minKcal, double maxKcal}) get macroCalorieSum {
     final c = rangeFor(NutrientType.carbs);

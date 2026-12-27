@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
@@ -131,24 +130,6 @@ class DietSettingsController extends ChangeNotifier with SafeChangeNotifier {
     );
   }
 
-  /// 최대 칼로리 기준 편의 범위 설정 (±5%, ±10%, 단일값, 상한만 0~)
-  Future<void> applyCalorieSpread({
-    double? spreadPercent,
-    bool upperOnly = false,
-  }) {
-    final maxCal = _settings.maxCalories;
-    if (upperOnly) {
-      return setCalorieRange(min: 0, max: maxCal, scaleMacros: false);
-    }
-    if (spreadPercent == null || !spreadPercent.isFinite || spreadPercent <= 0) {
-      return setCalorieRange(min: maxCal, max: maxCal, scaleMacros: true);
-    }
-    final safeSpread = spreadPercent.clamp(0.0, 99.0);
-    final ratio = (1.0 - safeSpread / 100.0) / (1.0 + safeSpread / 100.0);
-    final nextMin = (maxCal * ratio).round().clamp(0, maxCal);
-    return setCalorieRange(min: nextMin, max: maxCal, scaleMacros: true);
-  }
-
   /// 특정 영양소의 최소/최대 목표치 설정 (칼로리 우선 상한 & 부모-자식/형제 불변식 적용)
   /// - [persist]가 false면 메모리 상태만 즉시 갱신해 드래그 중 실시간 연동을 지원하고 디스크 저장은 지연한다.
   Future<void> setNutrientRange(
@@ -182,94 +163,6 @@ class DietSettingsController extends ChangeNotifier with SafeChangeNotifier {
       _settings.copyWith(nutrientRanges: nextRanges),
       persist: persist,
     );
-  }
-
-  /// 퍼센트(%) 단위로 영양소 최소/최대 목표치 설정
-  Future<void> setNutrientRangeByPercent(
-    NutrientType type, {
-    double? minPercent,
-    double? maxPercent,
-  }) {
-    if ((minPercent != null && !minPercent.isFinite) ||
-        (maxPercent != null && !maxPercent.isFinite)) {
-      return Future.value();
-    }
-    if (!_settings.supportsPercentInput(type)) return Future.value();
-    final base = _settings.percentBaseFor(type);
-    if (base <= 0) return Future.value();
-    final nextMin = minPercent != null
-        ? _round1(base * minPercent.clamp(0.0, 100.0) / 100.0)
-        : null;
-    final nextMax = maxPercent != null
-        ? _round1(base * maxPercent.clamp(0.0, 100.0) / 100.0)
-        : null;
-    return setNutrientRange(type, min: nextMin, max: nextMax);
-  }
-
-  /// 탄·단·지 비율 프리셋을 현재 칼로리 최소/최대 범위에 일괄 적용
-  Future<void> applyMacroPreset({
-    required int carbsPercent,
-    required int proteinPercent,
-    required int fatPercent,
-  }) {
-    final safeC = math.max(0, carbsPercent);
-    final safeP = math.max(0, proteinPercent);
-    final safeF = math.max(0, fatPercent);
-    final sum = math.max(1, safeC + safeP + safeF);
-    final cPct = safeC / sum;
-    final pPct = safeP / sum;
-    final fPct = safeF / sum;
-
-    final minCal = _settings.minCalories;
-    final maxCal = _settings.maxCalories;
-    final nextRanges = Map<NutrientType, NutrientRange>.from(
-      _settings.nutrientRanges,
-    );
-
-    nextRanges[NutrientType.carbs] = NutrientRange(
-      min: _round1((minCal * cPct) / 4.0),
-      max: _round1((maxCal * cPct) / 4.0),
-    );
-    nextRanges[NutrientType.protein] = NutrientRange(
-      min: _round1((minCal * pPct) / 4.0),
-      max: _round1((maxCal * pPct) / 4.0),
-    );
-    nextRanges[NutrientType.fat] = NutrientRange(
-      min: _round1((minCal * fPct) / 9.0),
-      max: _round1((maxCal * fPct) / 9.0),
-    );
-
-    return _commit(_settings.copyWith(nutrientRanges: nextRanges));
-  }
-
-  /// 당류·포화·트랜스·나트륨·콜레스테롤을 권장 상한값으로 초기화
-  Future<void> applyRecommendedSubAndMicroLimits() {
-    final cMax = _settings.rangeFor(NutrientType.carbs).max;
-    final fMax = _settings.rangeFor(NutrientType.fat).max;
-    final nextRanges = Map<NutrientType, NutrientRange>.from(
-      _settings.nutrientRanges,
-    );
-    nextRanges[NutrientType.sugar] = NutrientRange(
-      min: 0,
-      max: _round1(cMax * DietSettings.defaultSugarPercentOfCarbs / 100.0),
-    );
-    nextRanges[NutrientType.saturatedFat] = NutrientRange(
-      min: 0,
-      max: _round1(fMax * DietSettings.defaultSaturatedPercentOfFat / 100.0),
-    );
-    nextRanges[NutrientType.transFat] = NutrientRange(
-      min: 0,
-      max: _round1(fMax * DietSettings.defaultTransPercentOfFat / 100.0),
-    );
-    nextRanges[NutrientType.sodium] = const NutrientRange(
-      min: 0,
-      max: DietSettings.defaultSodiumMax,
-    );
-    nextRanges[NutrientType.cholesterol] = const NutrientRange(
-      min: 0,
-      max: DietSettings.defaultCholesterolMax,
-    );
-    return _commit(_settings.copyWith(nutrientRanges: nextRanges));
   }
 
   Future<void> setResetTime({required int hour, int minute = 0}) {

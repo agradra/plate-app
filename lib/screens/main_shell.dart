@@ -10,7 +10,6 @@ import '../state/favorite_meal_controller.dart';
 import '../state/gemini_settings_controller.dart';
 import '../state/navigation_controller.dart';
 import '../state/popup_controller.dart';
-import '../state/screen_awake_controller.dart';
 import '../tabs/diet_tab.dart';
 import '../tabs/settings_tab.dart';
 import '../tabs/workout_tab.dart';
@@ -30,7 +29,6 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   late final NavigationController _navigationController;
-  late final ScreenAwakeController _screenAwakeController;
   late final DietSettingsController _dietSettingsController;
   late final DietLogController _dietLogController;
   late final FavoriteMealController _favoriteMealController;
@@ -44,10 +42,6 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _navigationController = NavigationController(initialTab: widget.initialTab);
-    _screenAwakeController = ScreenAwakeController(
-      initialWorkoutTabActive: widget.initialTab == AppTab.workout,
-    );
-    _navigationController.addListener(_syncWorkoutTabAwake);
     _dietSettingsController = DietSettingsController();
     _dietSettingsController.addListener(_handleSettingsChanged);
 
@@ -66,12 +60,6 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       _sidePopupController,
       _popupController,
     ]);
-  }
-
-  void _syncWorkoutTabAwake() {
-    _screenAwakeController.setWorkoutTabActive(
-      _navigationController.currentTab == AppTab.workout,
-    );
   }
 
   @override
@@ -99,12 +87,10 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _navigationController.removeListener(_syncWorkoutTabAwake);
     _dietSettingsController.removeListener(_handleSettingsChanged);
     _popupController.dispose();
     _sidePopupController.dispose();
     _navigationController.dispose();
-    _screenAwakeController.dispose();
     _dietLogController.dispose();
     _favoriteMealController.dispose();
     _dietSettingsController.dispose();
