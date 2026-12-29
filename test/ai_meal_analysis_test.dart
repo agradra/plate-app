@@ -1180,22 +1180,46 @@ void main() {
       return (box.decoration! as BoxDecoration).borderRadius! as BorderRadius;
     }
 
-    // 1. 초기 상태: 저장 버튼 미표시, 전송 버튼 우하단은 외곽 radius(20)
+    // 1. 초기 상태: 저장 버튼 미표시, 전송 버튼 가로 전체 폭 + 하단 양쪽 외곽 radius(20)
     expect(find.byKey(const Key('ai_save_all_btn')), findsNothing);
+    expect(
+      sendButtonRadius().bottomLeft,
+      const Radius.circular(AppSpacing.bentoOuterRadius),
+    );
     expect(
       sendButtonRadius().bottomRight,
       const Radius.circular(AppSpacing.bentoOuterRadius),
     );
+    final initialSendWidth =
+        tester.getRect(find.byKey(const Key('ai_send_btn'))).width;
 
-    // 2. 2개 음식 분석 후: 입력 그리드 하단에 '모두 저장하기' 노출 + 전송 버튼 우하단은 내곽 radius(8)
+    // 2. 2개 음식 분석 후: 옵션 행 순서 검증 + 저장/전송 버튼이 같은 가로 라인에 배치
     await tester.enterText(find.byKey(const Key('ai_prompt_input')), '현미밥이랑 된장국');
     await tester.tap(find.byKey(const Key('ai_send_btn')));
     await tester.pumpAndSettle();
 
     final saveBtn = find.byKey(const Key('ai_save_all_btn'));
+    final sendBtn = find.byKey(const Key('ai_send_btn'));
     expect(saveBtn, findsOneWidget);
     expect(find.byKey(const Key('ai_food_editor_top_fade')), findsOneWidget);
     expect(find.byKey(const Key('ai_food_editor_bottom_fade')), findsOneWidget);
+
+    final modeRect = tester.getRect(find.byKey(const Key('ai_mode_dropdown')));
+    final modelRect =
+        tester.getRect(find.byKey(const Key('gemini_model_dropdown')));
+    final thinkingRect =
+        tester.getRect(find.byKey(const Key('ai_thinking_dropdown')));
+    final webSearchRect =
+        tester.getRect(find.byKey(const Key('ai_web_search_toggle')));
+    expect(modeRect.left, lessThan(modelRect.left));
+    expect(modelRect.left, lessThan(thinkingRect.left));
+    expect(thinkingRect.left, lessThan(webSearchRect.left));
+    expect((modeRect.center.dy - modelRect.center.dy).abs(), lessThan(1.0));
+    expect((modelRect.center.dy - thinkingRect.center.dy).abs(), lessThan(1.0));
+    expect(
+      (thinkingRect.center.dy - webSearchRect.center.dy).abs(),
+      lessThan(1.0),
+    );
 
     final scrollRect = tester.getRect(
       find.descendant(
@@ -1209,13 +1233,20 @@ void main() {
       find.descendant(of: saveBtn, matching: find.text('모두 저장하기')),
       findsOneWidget,
     );
+
+    final saveRect = tester.getRect(saveBtn);
+    final sendRect = tester.getRect(sendBtn);
+    expect((saveRect.center.dy - sendRect.center.dy).abs(), lessThan(1.0));
+    expect(saveRect.right, lessThan(sendRect.left));
+    expect(sendRect.width, lessThan(initialSendWidth));
+    expect(saveRect.width, greaterThan(sendRect.width));
     expect(
-      tester.getTopLeft(saveBtn).dy,
-      greaterThan(tester.getBottomLeft(find.byKey(const Key('ai_send_btn'))).dy),
+      sendButtonRadius().bottomLeft,
+      const Radius.circular(AppSpacing.bentoInnerRadius),
     );
     expect(
       sendButtonRadius().bottomRight,
-      const Radius.circular(AppSpacing.bentoInnerRadius),
+      const Radius.circular(AppSpacing.bentoOuterRadius),
     );
 
     final saveBox = tester.widget<Container>(
@@ -1226,7 +1257,7 @@ void main() {
     expect(saveRadius.topLeft, const Radius.circular(AppSpacing.bentoInnerRadius));
     expect(saveRadius.topRight, const Radius.circular(AppSpacing.bentoInnerRadius));
     expect(saveRadius.bottomLeft, const Radius.circular(AppSpacing.bentoOuterRadius));
-    expect(saveRadius.bottomRight, const Radius.circular(AppSpacing.bentoOuterRadius));
+    expect(saveRadius.bottomRight, const Radius.circular(AppSpacing.bentoInnerRadius));
 
     // 3. 탭 1개 제거(1개 남음): 버튼 문구가 '저장하기'로 변경
     await tester.tap(find.byKey(const Key('ai_food_remove_1')));
@@ -1236,14 +1267,19 @@ void main() {
       findsOneWidget,
     );
 
-    // 4. 마지막 탭 제거(0개): 저장 버튼 사라지고 전송 버튼 우하단이 다시 외곽 radius(20)로 복원
+    // 4. 마지막 탭 제거(0개): 저장 버튼 사라지고 전송 버튼이 다시 전체 폭 + 하단 양쪽 외곽 radius(20)로 복원
     await tester.tap(find.byKey(const Key('ai_food_remove_0')));
     await tester.pumpAndSettle();
     expect(saveBtn, findsNothing);
     expect(
+      sendButtonRadius().bottomLeft,
+      const Radius.circular(AppSpacing.bentoOuterRadius),
+    );
+    expect(
       sendButtonRadius().bottomRight,
       const Radius.circular(AppSpacing.bentoOuterRadius),
     );
+    expect(tester.getRect(sendBtn).width, initialSendWidth);
   });
 
   testWidgets('AI 사진 첨부는 최대 10장, 텍스트 입력은 최대 1000자로 제한된다', (tester) async {
@@ -2261,5 +2297,147 @@ void main() {
       findsOneWidget,
     );
     expect(find.byKey(const Key('ai_web_search_tooltip')), findsNothing);
+  });
+
+  test('SSE 웹 검색 중 thought 청크가 있으면 onThoughtUpdate가 실시간 호출되고 thinkingConfig가 포함된다',
+      () async {
+    final payloads = <Map<String, dynamic>>[];
+    final streamedThoughts = <String>[];
+    var callCount = 0;
+
+    final service = GeminiService(
+      httpPostStream: (uri, headers, body, {required onSseData, cancelToken}) async {
+        callCount++;
+        payloads.add(jsonDecode(body) as Map<String, dynamic>);
+        if (callCount == 1) {
+          onSseData(jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {'thought': true, 'text': '프레드 피자 공식 영양성분표를 검색 중...'},
+                  ],
+                },
+              },
+            ],
+          }));
+          onSseData(jsonEncode({
+            'candidates': [
+              {
+                'finishReason': 'STOP',
+                'groundingMetadata': {
+                  'webSearchQueries': ['프레드 피자 콤비네이션 영양성분'],
+                },
+                'content': {
+                  'parts': [
+                    {'text': '1조각 기준 280kcal'},
+                  ],
+                },
+              },
+            ],
+          }));
+          return const GeminiHttpResponse(statusCode: 200, body: '');
+        }
+        onSseData(jsonEncode({
+          'candidates': [
+            {
+              'finishReason': 'STOP',
+              'content': {
+                'parts': [
+                  {
+                    'text': jsonEncode({
+                      'explanation': '웹 검색 결과 기준입니다.',
+                      'foods': [
+                        {'name': '프레드 피자 콤비네이션', 'calories': 280},
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }));
+        return const GeminiHttpResponse(statusCode: 200, body: '');
+      },
+    );
+
+    final result = await service.analyzeMeals(
+      apiKey: 'AIzaTestKey',
+      model: 'gemini-4-hydrogen',
+      contents: [
+        {
+          'role': 'user',
+          'parts': [
+            {'text': '프레드 피자 콤비네이션'},
+          ],
+        },
+      ],
+      mode: AiEstimationMode.estimate,
+      thinkingConfig: const {'thinkingLevel': 'low'},
+      enableGoogleSearch: true,
+      onThoughtUpdate: streamedThoughts.add,
+    );
+
+    expect(callCount, 2);
+    expect(
+      payloads[0]['generationConfig']['thinkingConfig'],
+      {'thinkingLevel': 'low', 'includeThoughts': true},
+    );
+    expect(streamedThoughts, ['프레드 피자 공식 영양성분표를 검색 중...']);
+    expect(result.webSearchQueries, ['프레드 피자 콤비네이션 영양성분']);
+    expect(result.foods.single.name, '프레드 피자 콤비네이션');
+  });
+
+  testWidgets('AiBentoComposer 내 모델 드롭다운에서 모델을 변경할 수 있다', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await PreferencesService.init();
+    final controller = GeminiSettingsController(preferences: prefs);
+    addTearDown(controller.dispose);
+    final promptController = TextEditingController();
+    addTearDown(promptController.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: ListenableBuilder(
+              listenable: controller,
+              builder: (context, _) => AiBentoComposer(
+                promptController: promptController,
+                attachedImages: const [],
+                isLoading: false,
+                hasFoods: false,
+                explanation: '',
+                mode: controller.estimationMode,
+                thinkingProfile: controller.thinkingProfile,
+                selectedThinkingId: controller.selectedThinkingId,
+                availableModels: controller.availableModels,
+                selectedModelId: controller.model,
+                onModelChanged: controller.setModel,
+                onRemoveImage: (_) {},
+                onModeChanged: controller.setEstimationMode,
+                onThinkingChanged: controller.setThinkingId,
+                onCaptureCamera: () {},
+                onPickGallery: () {},
+                onSend: () {},
+                onStop: () {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('gemini_model_dropdown')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('gemini_model_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const Key('gemini_model_option_gemini-4-hydrogen')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(controller.model, 'gemini-4-hydrogen');
   });
 }

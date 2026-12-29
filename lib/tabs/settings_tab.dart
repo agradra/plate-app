@@ -359,7 +359,7 @@ class _SettingsTabState extends State<SettingsTab> {
                 icon: LucideIconType.sparkles,
                 title: 'AI 설정',
                 subtitle: _geminiSettingsController.apiKey.trim().isNotEmpty
-                    ? _geminiSettingsController.model
+                    ? 'API 키 설정됨'
                     : '미설정',
                 onTap: () => _openSettingsPopup(
                   title: 'AI 설정',

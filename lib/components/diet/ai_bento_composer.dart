@@ -42,6 +42,9 @@ class AiBentoComposer extends StatelessWidget {
     required this.mode,
     required this.thinkingProfile,
     required this.selectedThinkingId,
+    this.availableModels = const [],
+    this.selectedModelId,
+    this.onModelChanged,
     required this.onRemoveImage,
     required this.onModeChanged,
     required this.onThinkingChanged,
@@ -73,6 +76,9 @@ class AiBentoComposer extends StatelessWidget {
   final AiEstimationMode mode;
   final GeminiThinkingProfile thinkingProfile;
   final String? selectedThinkingId;
+  final List<GeminiModelSpec> availableModels;
+  final String? selectedModelId;
+  final ValueChanged<String>? onModelChanged;
   final ValueChanged<int> onRemoveImage;
   final ValueChanged<AiEstimationMode> onModeChanged;
   final ValueChanged<String> onThinkingChanged;
@@ -123,207 +129,461 @@ class AiBentoComposer extends StatelessWidget {
               : const SizedBox.shrink(),
         ),
 
-        // 메인 벤토 입력 그리드
-        AbsorbPointer(
-          absorbing: isInputDisabled,
-          child: AnimatedOpacity(
-            opacity: isInputDisabled ? 0.38 : 1.0,
-            duration: AppMotion.fast,
-            curve: AppMotion.standardCurve,
-            child: IntrinsicHeight(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Expanded(
-                    child: _buildLeftColumn(
-                      hasTopBanner: hasTopBanner,
-                      hasSaveButton: hasSaveButton,
-                    ),
-                  ),
-                  const SizedBox(width: _gap),
-                  _buildRightActionColumn(
-                    hasTopBanner: hasTopBanner,
-                    hasSaveButton: hasSaveButton,
-                  ),
-                ],
-              ),
-            ),
-          ),
+        // 1행: 프롬프트 입력 + 카메라/이미지
+        _wrapInputDisabled(
+          child: _buildPromptRow(hasTopBanner: hasTopBanner),
         ),
+        const SizedBox(height: _gap),
 
-        // 하단 저장하기 버튼
-        _buildSaveButton(hasSaveButton: hasSaveButton),
+        // 2행: 예측값 · 모델 · 생각 수준 · 웹검색
+        _wrapInputDisabled(
+          child: _buildOptionsRow(),
+        ),
+        const SizedBox(height: _gap),
+
+        // 3행: (결과 시) 저장하기/모두 저장하기 + 전송/정지
+        _buildBottomActionRow(hasSaveButton: hasSaveButton),
       ],
     );
   }
 
-  Widget _buildLeftColumn({
-    required bool hasTopBanner,
-    required bool hasSaveButton,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Expanded(
-          child: AnimatedContainer(
-            duration: AppMotion.normal,
-            curve: AppMotion.standardCurve,
-            constraints: const BoxConstraints(minHeight: 86),
-            padding: const EdgeInsets.symmetric(
-              horizontal: 14,
-              vertical: 10,
-            ),
-            decoration: BoxDecoration(
-              color: AppColors.surfaceElevated,
-              borderRadius: BorderRadius.only(
-                topLeft: hasTopBanner ? _innerR : _outerR,
-                topRight: _innerR,
-                bottomLeft: _innerR,
-                bottomRight: _innerR,
+  Widget _wrapInputDisabled({required Widget child}) {
+    return AbsorbPointer(
+      absorbing: isInputDisabled,
+      child: AnimatedOpacity(
+        opacity: isInputDisabled ? 0.38 : 1.0,
+        duration: AppMotion.fast,
+        curve: AppMotion.standardCurve,
+        child: child,
+      ),
+    );
+  }
+
+  Widget _buildPromptRow({required bool hasTopBanner}) {
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: AnimatedContainer(
+              duration: AppMotion.normal,
+              curve: AppMotion.standardCurve,
+              constraints: const BoxConstraints(minHeight: 86),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 10,
+              ),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceElevated,
+                borderRadius: BorderRadius.only(
+                  topLeft: hasTopBanner ? _innerR : _outerR,
+                  topRight: _innerR,
+                  bottomLeft: _innerR,
+                  bottomRight: _innerR,
+                ),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (attachedImages.isNotEmpty) ...[
+                    SizedBox(
+                      height: 54,
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            for (var index = 0;
+                                index < attachedImages.length;
+                                index++) ...[
+                              if (index > 0)
+                                const SizedBox(width: AppSpacing.sm),
+                              _AttachedImageThumb(
+                                key: ObjectKey(attachedImages[index]),
+                                image: attachedImages[index],
+                                onRemove: () => onRemoveImage(index),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.sm),
+                  ],
+                  TextField(
+                    key: const Key('ai_prompt_input'),
+                    controller: promptController,
+                    enabled: !isInputDisabled,
+                    minLines: 1,
+                    maxLines: 5,
+                    keyboardType: TextInputType.multiline,
+                    inputFormatters: [
+                      LengthLimitingTextInputFormatter(maxPromptLength),
+                    ],
+                    textAlignVertical: TextAlignVertical.top,
+                    style: AppTypography.body,
+                    decoration: InputDecoration(
+                      isDense: true,
+                      contentPadding: EdgeInsets.zero,
+                      border: InputBorder.none,
+                      hintText: !hasFoods
+                          ? '먹은 음식을 입력하거나 사진을 첨부하세요'
+                          : '수정하거나 추가할 내용을 입력하세요',
+                      hintStyle: AppTypography.bodyMuted,
+                    ),
+                  ),
+                ],
               ),
             ),
+          ),
+          const SizedBox(width: _gap),
+          SizedBox(
+            width: 68,
             child: Column(
-              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (attachedImages.isNotEmpty) ...[
-                  SizedBox(
-                    height: 54,
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          for (var index = 0;
-                              index < attachedImages.length;
-                              index++) ...[
-                            if (index > 0) const SizedBox(width: AppSpacing.sm),
-                            _AttachedImageThumb(
-                              key: ObjectKey(attachedImages[index]),
-                              image: attachedImages[index],
-                              onRemove: () => onRemoveImage(index),
-                            ),
-                          ],
-                        ],
+                Expanded(
+                  child: Semantics(
+                    button: true,
+                    label: '카메라 촬영',
+                    child: GestureDetector(
+                      key: const Key('ai_camera_btn'),
+                      onTap: onCaptureCamera,
+                      behavior: HitTestBehavior.opaque,
+                      child: AnimatedContainer(
+                        duration: AppMotion.normal,
+                        curve: AppMotion.standardCurve,
+                        constraints: const BoxConstraints(minHeight: 40),
+                        decoration: BoxDecoration(
+                          color: AppColors.surfaceSubtle,
+                          borderRadius: BorderRadius.only(
+                            topLeft: _innerR,
+                            topRight: hasTopBanner ? _innerR : _outerR,
+                            bottomLeft: _innerR,
+                            bottomRight: _innerR,
+                          ),
+                        ),
+                        alignment: Alignment.center,
+                        child: CameraIcon(
+                          size: 19,
+                          color: AppColors.textPrimary.withValues(alpha: 0.86),
+                        ),
                       ),
                     ),
                   ),
-                  const SizedBox(height: AppSpacing.sm),
-                ],
-                TextField(
-                  key: const Key('ai_prompt_input'),
-                  controller: promptController,
-                  enabled: !isInputDisabled,
-                  minLines: 1,
-                  maxLines: 5,
-                  keyboardType: TextInputType.multiline,
-                  inputFormatters: [
-                    LengthLimitingTextInputFormatter(maxPromptLength),
-                  ],
-                  textAlignVertical: TextAlignVertical.top,
-                  style: AppTypography.body,
-                  decoration: InputDecoration(
-                    isDense: true,
-                    contentPadding: EdgeInsets.zero,
-                    border: InputBorder.none,
-                    hintText: !hasFoods
-                        ? '먹은 음식을 입력하거나 사진을 첨부하세요'
-                        : '수정하거나 추가할 내용을 입력하세요',
-                    hintStyle: AppTypography.bodyMuted,
+                ),
+                const SizedBox(height: _gap),
+                Expanded(
+                  child: Semantics(
+                    button: true,
+                    label: '사진 첨부',
+                    child: GestureDetector(
+                      key: const Key('ai_gallery_btn'),
+                      onTap: onPickGallery,
+                      behavior: HitTestBehavior.opaque,
+                      child: Container(
+                        constraints: const BoxConstraints(minHeight: 40),
+                        decoration: const BoxDecoration(
+                          color: AppColors.surfaceSubtle,
+                          borderRadius: BorderRadius.all(_innerR),
+                        ),
+                        alignment: Alignment.center,
+                        child: GalleryImageIcon(
+                          size: 19,
+                          color: AppColors.textPrimary.withValues(alpha: 0.86),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ],
             ),
           ),
-        ),
-        const SizedBox(height: _gap),
-        SizedBox(
-          height: 40,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(
-                child: _wrapHelpTooltip(
-                  bubbleKey: const Key('ai_mode_help_tooltip'),
-                  message:
-                      '영양성분 입력 방식이에요.\n불확실한 영양소를 AI가 추정해 채우거나(예측값), 빈칸으로 비워둘 수 있어요.',
-                  child: SpringDropdown<AiEstimationMode>(
-                    key: const Key('ai_mode_dropdown'),
-                    height: 40,
-                    align: SpringDropdownAlign.left,
-                    direction: SpringDropdownDirection.up,
-                    menuWidth: 184,
-                    backgroundColor: AppColors.surfaceElevated,
-                    borderRadius: BorderRadius.only(
-                      topLeft: _innerR,
-                      topRight: _innerR,
-                      bottomLeft: hasSaveButton ? _innerR : _outerR,
-                      bottomRight: _innerR,
-                    ),
-                    triggerPadding: const EdgeInsets.symmetric(horizontal: 10),
-                    triggerTextStyle: AppTypography.caption.copyWith(
-                      color: AppColors.textSecondary,
-                      fontWeight: FontWeight.w500,
-                    ),
-                    options: [
-                      SpringDropdownOption(
-                        value: AiEstimationMode.estimate,
-                        label: AiEstimationMode.estimate.label,
-                        triggerLabel: '예측값',
-                        itemKey: const Key('ai_mode_estimate'),
-                      ),
-                      SpringDropdownOption(
-                        value: AiEstimationMode.leaveBlank,
-                        label: AiEstimationMode.leaveBlank.label,
-                        triggerLabel: '비워두기',
-                        itemKey: const Key('ai_mode_blank'),
-                      ),
-                    ],
-                    value: mode,
-                    onSelect: onModeChanged,
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOptionsRow() {
+    return SizedBox(
+      height: 40,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            flex: 2,
+            child: _wrapHelpTooltip(
+              bubbleKey: const Key('ai_mode_help_tooltip'),
+              message:
+                  '영양성분 입력 방식이에요.\n불확실한 영양소를 AI가 추정해 채우거나(예측값), 빈칸으로 비워둘 수 있어요.',
+              child: SpringDropdown<AiEstimationMode>(
+                key: const Key('ai_mode_dropdown'),
+                height: 40,
+                align: SpringDropdownAlign.left,
+                direction: SpringDropdownDirection.up,
+                menuWidth: 184,
+                backgroundColor: AppColors.surfaceElevated,
+                borderRadius: const BorderRadius.all(_innerR),
+                triggerPadding: const EdgeInsets.symmetric(horizontal: 8),
+                triggerTextStyle: AppTypography.caption.copyWith(
+                  color: AppColors.textSecondary,
+                  fontWeight: FontWeight.w500,
+                ),
+                options: [
+                  SpringDropdownOption(
+                    value: AiEstimationMode.estimate,
+                    label: AiEstimationMode.estimate.label,
+                    triggerLabel: '예측값',
+                    itemKey: const Key('ai_mode_estimate'),
                   ),
+                  SpringDropdownOption(
+                    value: AiEstimationMode.leaveBlank,
+                    label: AiEstimationMode.leaveBlank.label,
+                    triggerLabel: '비워두기',
+                    itemKey: const Key('ai_mode_blank'),
+                  ),
+                ],
+                value: mode,
+                onSelect: onModeChanged,
+              ),
+            ),
+          ),
+          if (availableModels.isNotEmpty && onModelChanged != null) ...[
+            const SizedBox(width: _gap),
+            Expanded(
+              flex: 4,
+              child: _wrapHelpTooltip(
+                bubbleKey: const Key('ai_model_help_tooltip'),
+                message: '식단 분석에 사용할 AI 모델이에요.\n상황에 맞게 빠른 모델과 정밀한 모델을 전환할 수 있어요.',
+                child: SpringDropdown<String>(
+                  key: const Key('gemini_model_dropdown'),
+                  height: 40,
+                  align: SpringDropdownAlign.stretch,
+                  direction: SpringDropdownDirection.up,
+                  menuWidth: 210,
+                  backgroundColor: AppColors.surfaceElevated,
+                  borderRadius: const BorderRadius.all(_innerR),
+                  triggerPadding: const EdgeInsets.symmetric(horizontal: 8),
+                  triggerTextStyle: AppTypography.caption.copyWith(
+                    color: AppColors.textSecondary,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  options: [
+                    for (final spec in availableModels)
+                      SpringDropdownOption<String>(
+                        value: spec.id,
+                        label: spec.label,
+                        itemKey: Key('gemini_model_option_${spec.id}'),
+                      ),
+                  ],
+                  value: selectedModelId,
+                  onSelect: onModelChanged!,
                 ),
               ),
-              if (thinkingProfile.options.isNotEmpty) ...[
-                const SizedBox(width: _gap),
-                Expanded(
-                  child: _wrapHelpTooltip(
-                    bubbleKey: const Key('ai_thinking_help_tooltip'),
-                    message:
-                        'AI 추론 깊이예요.\n높을수록 더 꼼꼼하게 분석하지만, 응답 시간이 조금 더 걸릴 수 있어요.',
-                    child: SpringDropdown<String>(
-                      key: const Key('ai_thinking_dropdown'),
-                      height: 40,
-                      align: SpringDropdownAlign.stretch,
-                      direction: SpringDropdownDirection.up,
-                      menuWidth: 132,
-                      backgroundColor: AppColors.surfaceElevated,
-                      borderRadius: const BorderRadius.all(_innerR),
-                      triggerPadding:
-                          const EdgeInsets.symmetric(horizontal: 10),
-                      triggerTextStyle: AppTypography.caption.copyWith(
-                        color: AppColors.textSecondary,
-                        fontWeight: FontWeight.w500,
+            ),
+          ],
+          if (thinkingProfile.options.isNotEmpty) ...[
+            const SizedBox(width: _gap),
+            Expanded(
+              flex: 2,
+              child: _wrapHelpTooltip(
+                bubbleKey: const Key('ai_thinking_help_tooltip'),
+                message:
+                    'AI 추론 깊이예요.\n높을수록 더 꼼꼼하게 분석하지만, 응답 시간이 조금 더 걸릴 수 있어요.',
+                child: SpringDropdown<String>(
+                  key: const Key('ai_thinking_dropdown'),
+                  height: 40,
+                  align: SpringDropdownAlign.right,
+                  direction: SpringDropdownDirection.up,
+                  menuWidth: 132,
+                  backgroundColor: AppColors.surfaceElevated,
+                  borderRadius: const BorderRadius.all(_innerR),
+                  triggerPadding: const EdgeInsets.symmetric(horizontal: 8),
+                  triggerTextStyle: AppTypography.caption.copyWith(
+                    color: AppColors.textSecondary,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  options: [
+                    for (final opt in thinkingProfile.options)
+                      SpringDropdownOption(
+                        value: opt.id,
+                        label: opt.label,
+                        itemKey: Key('ai_thinking_${opt.id}'),
                       ),
-                      options: [
-                        for (final opt in thinkingProfile.options)
-                          SpringDropdownOption(
-                            value: opt.id,
-                            label: opt.label,
-                            itemKey: Key('ai_thinking_${opt.id}'),
+                  ],
+                  value: selectedThinkingId,
+                  onSelect: onThinkingChanged,
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(width: _gap),
+          _buildWebSearchToggle(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBottomActionRow({required bool hasSaveButton}) {
+    const double compactSendWidth = 68.0;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final totalWidth = constraints.maxWidth;
+        final clampedCompact = compactSendWidth.clamp(0.0, totalWidth);
+        final targetGap = totalWidth > clampedCompact ? _gap : 0.0;
+        final fullSaveWidth =
+            (totalWidth - clampedCompact - targetGap).clamp(0.0, totalWidth);
+
+        return TweenAnimationBuilder<double>(
+          tween: Tween<double>(end: hasSaveButton ? 1.0 : 0.0),
+          duration: _saveRevealDuration,
+          curve: _saveRevealCurve,
+          builder: (context, t, _) {
+            final currentGap = targetGap * t;
+            final sendWidth = totalWidth - (totalWidth - clampedCompact) * t;
+            final saveWidth =
+                (totalWidth - sendWidth - currentGap).clamp(0.0, totalWidth);
+            final showSaveSlot = hasSaveButton || t > 0.001;
+
+            return SizedBox(
+              height: 46,
+              child: Row(
+                children: [
+                  if (showSaveSlot)
+                    SizedBox(
+                      width: saveWidth,
+                      height: 46,
+                      child: ClipRect(
+                        child: Opacity(
+                          opacity: t.clamp(0.0, 1.0),
+                          child: OverflowBox(
+                            minWidth: fullSaveWidth,
+                            maxWidth: fullSaveWidth,
+                            alignment: Alignment.centerLeft,
+                            child: Semantics(
+                              button: true,
+                              label: foodCount > 1 ? '모두 저장하기' : '저장하기',
+                              child: GestureDetector(
+                                key: hasSaveButton
+                                    ? const Key('ai_save_all_btn')
+                                    : null,
+                                onTap: (isLoading || isSaving) ? null : onSaveAll,
+                                behavior: HitTestBehavior.opaque,
+                                child: AnimatedOpacity(
+                                  opacity: isLoading ? 0.5 : 1.0,
+                                  duration: AppMotion.fast,
+                                  curve: AppMotion.standardCurve,
+                                  child: Container(
+                                    height: 46,
+                                    decoration: const BoxDecoration(
+                                      color: AppColors.primary,
+                                      borderRadius: BorderRadius.only(
+                                        topLeft: _innerR,
+                                        topRight: _innerR,
+                                        bottomLeft: _outerR,
+                                        bottomRight: _innerR,
+                                      ),
+                                    ),
+                                    alignment: Alignment.center,
+                                    child: isSaving
+                                        ? const SizedBox(
+                                            width: 18,
+                                            height: 18,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                              color: AppColors.textOnAccent,
+                                            ),
+                                          )
+                                        : Text(
+                                            foodCount > 1 ? '모두 저장하기' : '저장하기',
+                                            maxLines: 1,
+                                            softWrap: false,
+                                            style: AppTypography.label.copyWith(
+                                              color: AppColors.textOnAccent,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
-                      ],
-                      value: selectedThinkingId,
-                      onSelect: onThinkingChanged,
+                        ),
+                      ),
+                    ),
+                  if (currentGap > 0) SizedBox(width: currentGap),
+                  SizedBox(
+                    width: sendWidth,
+                    height: 46,
+                    child: _wrapInputDisabled(
+                      child: Semantics(
+                        button: true,
+                        label: isLoading ? '분석 중단' : '분석 요청 보내기',
+                        child: GestureDetector(
+                          key: isLoading
+                              ? const Key('ai_stop_btn')
+                              : const Key('ai_send_btn'),
+                          onTap: isLoading ? onStop : onSend,
+                          behavior: HitTestBehavior.opaque,
+                          child: AnimatedContainer(
+                            duration: _saveRevealDuration,
+                            curve: _saveRevealCurve,
+                            height: 46,
+                            decoration: BoxDecoration(
+                              color: AppColors.primary,
+                              borderRadius: BorderRadius.only(
+                                topLeft: _innerR,
+                                topRight: _innerR,
+                                bottomLeft: hasSaveButton ? _innerR : _outerR,
+                                bottomRight: _outerR,
+                              ),
+                            ),
+                            alignment: Alignment.center,
+                            child: AnimatedSwitcher(
+                              duration: AppMotion.fast,
+                              switchInCurve: AppMotion.standardCurve,
+                              switchOutCurve: AppMotion.standardCurve,
+                              transitionBuilder: (child, animation) {
+                                final scale =
+                                    Tween<double>(begin: 0.65, end: 1.0)
+                                        .animate(animation);
+                                return FadeTransition(
+                                  opacity: animation,
+                                  child: ScaleTransition(
+                                    scale: scale,
+                                    child: child,
+                                  ),
+                                );
+                              },
+                              child: isLoading
+                                  ? Container(
+                                      key: const ValueKey('icon_stop'),
+                                      width: 12,
+                                      height: 12,
+                                      decoration: BoxDecoration(
+                                        color: AppColors.textOnAccent,
+                                        borderRadius:
+                                            BorderRadius.circular(3.5),
+                                      ),
+                                    )
+                                  : const ForwardIcon(
+                                      key: ValueKey('icon_forward'),
+                                      size: 19,
+                                      color: AppColors.textOnAccent,
+                                    ),
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ],
-              const SizedBox(width: _gap),
-              _buildWebSearchToggle(),
-            ],
-          ),
-        ),
-      ],
+                ],
+              ),
+            );
+          },
+        );
+      },
     );
   }
 
@@ -411,200 +671,6 @@ class AiBentoComposer extends StatelessWidget {
     );
   }
 
-  Widget _buildRightActionColumn({
-    required bool hasTopBanner,
-    required bool hasSaveButton,
-  }) {
-    return SizedBox(
-      width: 68,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(
-            child: Semantics(
-              button: true,
-              label: '카메라 촬영',
-              child: GestureDetector(
-                key: const Key('ai_camera_btn'),
-                onTap: onCaptureCamera,
-                behavior: HitTestBehavior.opaque,
-                child: AnimatedContainer(
-                  duration: AppMotion.normal,
-                  curve: AppMotion.standardCurve,
-                  constraints: const BoxConstraints(minHeight: 40),
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceSubtle,
-                    borderRadius: BorderRadius.only(
-                      topLeft: _innerR,
-                      topRight: hasTopBanner ? _innerR : _outerR,
-                      bottomLeft: _innerR,
-                      bottomRight: _innerR,
-                    ),
-                  ),
-                  alignment: Alignment.center,
-                  child: CameraIcon(
-                    size: 19,
-                    color: AppColors.textPrimary.withValues(alpha: 0.86),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: _gap),
-          Expanded(
-            child: Semantics(
-              button: true,
-              label: '사진 첨부',
-              child: GestureDetector(
-                key: const Key('ai_gallery_btn'),
-                onTap: onPickGallery,
-                behavior: HitTestBehavior.opaque,
-                child: Container(
-                  constraints: const BoxConstraints(minHeight: 40),
-                  decoration: const BoxDecoration(
-                    color: AppColors.surfaceSubtle,
-                    borderRadius: BorderRadius.all(_innerR),
-                  ),
-                  alignment: Alignment.center,
-                  child: GalleryImageIcon(
-                    size: 19,
-                    color: AppColors.textPrimary.withValues(alpha: 0.86),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: _gap),
-          Semantics(
-            button: true,
-            label: isLoading ? '분석 중단' : '분석 요청 보내기',
-            child: GestureDetector(
-              key: isLoading
-                  ? const Key('ai_stop_btn')
-                  : const Key('ai_send_btn'),
-              onTap: isLoading ? onStop : onSend,
-              behavior: HitTestBehavior.opaque,
-              child: AnimatedContainer(
-                duration: _saveRevealDuration,
-                curve: _saveRevealCurve,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: AppColors.primary,
-                  borderRadius: BorderRadius.only(
-                    topLeft: _innerR,
-                    topRight: _innerR,
-                    bottomLeft: _innerR,
-                    bottomRight: hasSaveButton ? _innerR : _outerR,
-                  ),
-                ),
-                alignment: Alignment.center,
-                child: AnimatedSwitcher(
-                  duration: AppMotion.fast,
-                  switchInCurve: AppMotion.standardCurve,
-                  switchOutCurve: AppMotion.standardCurve,
-                  transitionBuilder: (child, animation) {
-                    final scale = Tween<double>(begin: 0.65, end: 1.0)
-                        .animate(animation);
-                    return FadeTransition(
-                      opacity: animation,
-                      child: ScaleTransition(scale: scale, child: child),
-                    );
-                  },
-                  child: isLoading
-                      ? Container(
-                          key: const ValueKey('icon_stop'),
-                          width: 12,
-                          height: 12,
-                          decoration: BoxDecoration(
-                            color: AppColors.textOnAccent,
-                            borderRadius: BorderRadius.circular(3.5),
-                          ),
-                        )
-                      : const ForwardIcon(
-                          key: ValueKey('icon_forward'),
-                          size: 19,
-                          color: AppColors.textOnAccent,
-                        ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSaveButton({required bool hasSaveButton}) {
-    return AnimatedSize(
-      duration: _saveRevealDuration,
-      curve: _saveRevealCurve,
-      alignment: Alignment.topCenter,
-      child: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 360),
-        switchInCurve: Curves.easeOutCubic,
-        switchOutCurve: Curves.easeInCubic,
-        transitionBuilder: (child, animation) {
-          final slide = Tween<Offset>(
-            begin: const Offset(0, 0.18),
-            end: Offset.zero,
-          ).animate(animation);
-          return FadeTransition(
-            opacity: animation,
-            child: SlideTransition(position: slide, child: child),
-          );
-        },
-        child: hasSaveButton
-            ? Padding(
-                key: const ValueKey('ai_save_row_visible'),
-                padding: const EdgeInsets.only(top: _gap),
-                child: Semantics(
-                  button: true,
-                  label: foodCount > 1 ? '모두 저장하기' : '저장하기',
-                  child: GestureDetector(
-                    key: const Key('ai_save_all_btn'),
-                    onTap: (isLoading || isSaving) ? null : onSaveAll,
-                    behavior: HitTestBehavior.opaque,
-                    child: AnimatedOpacity(
-                      opacity: isLoading ? 0.5 : 1.0,
-                      duration: AppMotion.fast,
-                      curve: AppMotion.standardCurve,
-                      child: Container(
-                        height: 46,
-                        decoration: const BoxDecoration(
-                          color: AppColors.primary,
-                          borderRadius: BorderRadius.only(
-                            topLeft: _innerR,
-                            topRight: _innerR,
-                            bottomLeft: _outerR,
-                            bottomRight: _outerR,
-                          ),
-                        ),
-                        alignment: Alignment.center,
-                        child: isSaving
-                            ? const SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: AppColors.textOnAccent,
-                                ),
-                              )
-                            : Text(
-                                foodCount > 1 ? '모두 저장하기' : '저장하기',
-                                style: AppTypography.label.copyWith(
-                                  color: AppColors.textOnAccent,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                      ),
-                    ),
-                  ),
-                ),
-              )
-            : const SizedBox.shrink(key: ValueKey('ai_save_row_hidden')),
-      ),
-    );
-  }
 }
 
 class _AttachedImageThumb extends StatelessWidget {

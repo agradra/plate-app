@@ -138,6 +138,86 @@ class GeminiService {
         '${Uri.encodeComponent(normalizedModel)}:streamGenerateContent?alt=sse',
       );
 
+  /// API 키 유효성만 단독 검증 (`GET /v1beta/models?pageSize=1`)
+  Future<GeminiTestResult> testApiKey({
+    required String apiKey,
+  }) async {
+    final trimmedKey = apiKey.trim();
+    if (trimmedKey.isEmpty) {
+      return const GeminiTestResult(
+        status: GeminiTestStatus.invalidApiKey,
+        shortMessage: 'API 키를 입력해 주세요',
+        detailLog: 'Gemini API 키 테스트 실패: API 키가 비어 있습니다.',
+      );
+    }
+
+    final uri = Uri.parse(
+      'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1',
+    );
+
+    try {
+      final response = await (httpGet ?? GeminiHttpTransport.defaultHttpGet)(
+        uri,
+        headers: {'x-goog-api-key': trimmedKey},
+      );
+      final code = response.statusCode;
+      final safeBody = _redactApiKey(
+        AppLogger.formatJsonForLog(response.body),
+        trimmedKey,
+      );
+
+      if (code == 200) {
+        AppLogger.info(
+          'Gemini API 키 테스트 HTTP $code',
+          detail: 'GET ${_redactApiKey('$uri', trimmedKey)}\n$safeBody',
+        );
+        return const GeminiTestResult(
+          status: GeminiTestStatus.valid,
+          statusCode: 200,
+          shortMessage: '유효한 API 키입니다',
+          detailLog: 'Gemini API 키 확인 성공 (HTTP 200)',
+        );
+      }
+
+      final err = GeminiResponseParser.extractErrorInfo(response.body);
+      AppLogger.warning(
+        'Gemini API 키 테스트 HTTP $code${err.status != null ? ' ${err.status}' : ''}',
+        detail: 'GET ${_redactApiKey('$uri', trimmedKey)}\n$safeBody',
+      );
+      if (code == 400 || code == 401 || code == 403) {
+        return GeminiTestResult(
+          status: GeminiTestStatus.invalidApiKey,
+          statusCode: code,
+          shortMessage: '유효하지 않은 API 키입니다',
+          detailLog:
+              'Gemini API 키 오류 ($code${err.status != null ? ' ${err.status}' : ''}): '
+              '${_redactApiKey(err.message, trimmedKey)}',
+        );
+      }
+
+      return GeminiTestResult(
+        status: GeminiTestStatus.error,
+        statusCode: code,
+        shortMessage: 'API 키 확인 실패 (HTTP $code)',
+        detailLog:
+            'Gemini API 키 확인 오류 ($code): ${_redactApiKey(err.message, trimmedKey)}',
+      );
+    } on TimeoutException catch (e) {
+      return GeminiTestResult(
+        status: GeminiTestStatus.error,
+        shortMessage: 'API 키 확인 시간이 초과되었습니다',
+        detailLog: 'Gemini API 키 테스트 타임아웃: $e',
+      );
+    } catch (e) {
+      return GeminiTestResult(
+        status: GeminiTestStatus.error,
+        shortMessage: '네트워크 오류가 발생했습니다',
+        detailLog:
+            'Gemini API 키 테스트 예외: ${_redactApiKey(e.toString(), trimmedKey)}',
+      );
+    }
+  }
+
   Future<GeminiTestResult> testConnection({
     required String apiKey,
     required String model,
@@ -506,7 +586,9 @@ class GeminiService {
         apiKey: trimmedKey,
         normalizedModel: normalizedModel,
         contents: contents,
+        thinkingBase: thinkingBase,
         cancelToken: cancelToken,
+        onThoughtUpdate: onThoughtUpdate,
         onWebSearchUpdate: onWebSearchUpdate,
         onWebSearchFinished: onWebSearchFinished,
       );
@@ -549,10 +631,13 @@ class GeminiService {
     required String apiKey,
     required String normalizedModel,
     required List<Map<String, dynamic>> contents,
+    Map<String, dynamic>? thinkingBase,
     AiCancelToken? cancelToken,
+    void Function(String thoughtText)? onThoughtUpdate,
     ValueChanged<List<String>>? onWebSearchUpdate,
     VoidCallback? onWebSearchFinished,
   }) async {
+    final useStream = httpPostStream != null || httpPost == null;
     final searchPayloadMap = <String, dynamic>{
       'systemInstruction': {
         'parts': [
@@ -563,13 +648,16 @@ class GeminiService {
       'tools': const [
         <String, dynamic>{'google_search': <String, dynamic>{}},
       ],
+      if (useStream && thinkingBase != null && thinkingBase.isNotEmpty)
+        'generationConfig': {
+          'thinkingConfig': thinkingBase,
+        },
     };
     final searchPayload = jsonEncode(searchPayloadMap);
     final payloadKb =
         (utf8.encode(searchPayload).length / 1024).toStringAsFixed(1);
     final headers = _postHeaders(apiKey);
-    final useStreamFallback = httpPost == null && httpPostStream != null;
-    final searchUri = useStreamFallback
+    final searchUri = useStream
         ? _streamUri(normalizedModel)
         : _unaryUri(normalizedModel);
 
@@ -579,6 +667,7 @@ class GeminiService {
     );
 
     final streamTextBuffer = StringBuffer();
+    final streamThoughtBuffer = StringBuffer();
     final streamSearchQueries = <String>{};
     Object? lastStreamGrounding;
     String? streamBlockReason;
@@ -598,7 +687,7 @@ class GeminiService {
         timeoutUserMessage: '웹 검색 응답 시간이 초과되었습니다. 다시 시도해 주세요',
         networkUserMessage: '웹 검색 중 네트워크 오류가 발생했습니다',
         send: () {
-          if (!useStreamFallback) {
+          if (!useStream) {
             return (httpPost ?? GeminiHttpTransport.defaultHttpPost)(
               searchUri,
               headers,
@@ -607,11 +696,12 @@ class GeminiService {
             );
           }
           streamTextBuffer.clear();
+          streamThoughtBuffer.clear();
           streamSearchQueries.clear();
           lastStreamGrounding = null;
           streamBlockReason = null;
           hasStreamCandidate = false;
-          return httpPostStream!(
+          return (httpPostStream ?? GeminiHttpTransport.defaultHttpPostStream)(
             searchUri,
             headers,
             searchPayload,
@@ -640,15 +730,23 @@ class GeminiService {
               if (streamSearchQueries.length != prevCount) {
                 onWebSearchUpdate?.call(List.unmodifiable(streamSearchQueries));
               }
+              final prevTextLen = streamTextBuffer.length;
               GeminiResponseParser.collectTextParts(
                 firstCandidate,
                 answerBuffer: streamTextBuffer,
+                thoughtBuffer: streamThoughtBuffer,
+                onThoughtUpdate: onThoughtUpdate,
               );
+              if (streamThoughtBuffer.isEmpty &&
+                  streamTextBuffer.length > prevTextLen &&
+                  onThoughtUpdate != null) {
+                onThoughtUpdate(streamTextBuffer.toString());
+              }
             },
           );
         },
         onSuccess: (response, elapsedMs) {
-          if (useStreamFallback) {
+          if (useStream) {
             if (streamBlockReason != null) {
               throw GeminiApiException(
                 '안전 정책($streamBlockReason)으로 인해 응답이 차단되었습니다',

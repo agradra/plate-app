@@ -3,15 +3,13 @@ import 'package:material_ui/material_ui.dart';
 import '../../services/gemini_service.dart';
 import '../../state/gemini_settings_controller.dart';
 import '../../theme/app_colors.dart';
-import '../../theme/app_motion.dart';
 import '../../theme/app_spacing.dart';
 import '../../theme/app_typography.dart';
 import '../common/plate_toast.dart';
 import '../common/plate_ui_primitives.dart';
-import '../common/spring_dropdown.dart';
 import 'api_key_widgets.dart';
 
-/// 설정 탭에서 Gemini API 키·모델명 입력 및 연결 테스트를 수행하는 카드
+/// 설정 탭에서 Gemini API 키 입력 및 유효성 테스트를 수행하는 카드
 class GeminiSettingsCard extends StatefulWidget {
   const GeminiSettingsCard({
     super.key,
@@ -69,7 +67,7 @@ class _GeminiSettingsCardState extends State<GeminiSettingsCard> {
   }
 
   Future<void> _handleTestConnection() async {
-    final result = await widget.controller.testConnection();
+    final result = await widget.controller.testApiKey();
     if (!mounted) return;
     switch (result.status) {
       case GeminiTestStatus.valid:
@@ -98,20 +96,6 @@ class _GeminiSettingsCardState extends State<GeminiSettingsCard> {
     }
   }
 
-  Color _modelBorderColor(GeminiTestStatus status) {
-    switch (status) {
-      case GeminiTestStatus.valid:
-        return AppColors.accent;
-      case GeminiTestStatus.invalidModel:
-        return AppColors.danger;
-      case GeminiTestStatus.idle:
-      case GeminiTestStatus.testing:
-      case GeminiTestStatus.invalidApiKey:
-      case GeminiTestStatus.error:
-        return Colors.transparent;
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -132,7 +116,7 @@ class _GeminiSettingsCardState extends State<GeminiSettingsCard> {
           ),
         );
         const descriptionText = Text(
-          '식단 분석에 사용할 Gemini API 키와 모델명을 설정합니다',
+          '식단 분석에 사용할 Gemini API 키를 설정합니다',
           style: AppTypography.caption,
         );
 
@@ -162,64 +146,25 @@ class _GeminiSettingsCardState extends State<GeminiSettingsCard> {
             const SizedBox(height: AppSpacing.md),
               const Text('API 키', style: AppTypography.caption),
               const SizedBox(height: 6),
-              PlateSecretKeyField(
-                fieldKey: const Key('gemini_api_key_input'),
-                visibilityButtonKey:
-                    const Key('gemini_api_key_visibility_btn'),
-                controller: _apiKeyController,
-                focusNode: _apiKeyFocusNode,
-                enabled: !isTesting,
-                hintText: 'AIza...',
-                borderColor: _apiKeyBorderColor(status),
-                onChanged: widget.controller.setApiKey,
-              ),
-              const SizedBox(height: AppSpacing.md2),
-              const Text('모델', style: AppTypography.caption),
-              const SizedBox(height: 6),
               Row(
                 children: [
                   Expanded(
-                    child: AnimatedContainer(
-                      height: 44,
-                      duration: AppMotion.fast,
-                      curve: AppMotion.standardCurve,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
-                        border: Border.all(
-                          color: _modelBorderColor(status),
-                          width: 1.2,
-                        ),
-                      ),
-                      child: SpringDropdown<String>(
-                        key: const Key('gemini_model_dropdown'),
-                        height: 41.6,
-                        align: SpringDropdownAlign.stretch,
-                        direction: SpringDropdownDirection.auto,
-                        disabled: isTesting,
-                        backgroundColor: AppColors.surfaceElevated,
-                        borderRadius:
-                            BorderRadius.circular(AppSpacing.radiusSm),
-                        triggerPadding: const EdgeInsets.symmetric(
-                          horizontal: AppSpacing.md2,
-                        ),
-                        triggerTextStyle: AppTypography.body,
-                        options: [
-                          for (final spec in widget.controller.availableModels)
-                            SpringDropdownOption<String>(
-                              value: spec.id,
-                              label: spec.label,
-                              itemKey: Key('gemini_model_option_${spec.id}'),
-                            ),
-                        ],
-                        value: widget.controller.model,
-                        onSelect: widget.controller.setModel,
-                      ),
+                    child: PlateSecretKeyField(
+                      fieldKey: const Key('gemini_api_key_input'),
+                      visibilityButtonKey:
+                          const Key('gemini_api_key_visibility_btn'),
+                      controller: _apiKeyController,
+                      focusNode: _apiKeyFocusNode,
+                      enabled: !isTesting,
+                      hintText: 'AIza...',
+                      borderColor: _apiKeyBorderColor(status),
+                      onChanged: widget.controller.setApiKey,
                     ),
                   ),
                   const SizedBox(width: AppSpacing.sm),
                   Semantics(
                     button: true,
-                    label: 'Gemini 연결 테스트',
+                    label: 'Gemini API 키 테스트',
                     child: GestureDetector(
                       key: const Key('gemini_test_btn'),
                       onTap: isTesting ? null : _handleTestConnection,

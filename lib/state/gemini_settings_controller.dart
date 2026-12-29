@@ -136,10 +136,11 @@ class GeminiSettingsController extends ChangeNotifier with SafeChangeNotifier {
   Future<void> setModel(String value) async {
     final next = value.trim();
     if (_model == next) return;
-    _testSeq++;
     _model = next;
-    _testStatus = GeminiTestStatus.idle;
-    _statusMessage = null;
+    if (_testStatus == GeminiTestStatus.invalidModel) {
+      _testStatus = GeminiTestStatus.idle;
+      _statusMessage = null;
+    }
     _apiThinkingSupported = null;
     safeNotify();
     await _preferences?.setString(PreferenceKeys.geminiModel, next);
@@ -195,6 +196,40 @@ class GeminiSettingsController extends ChangeNotifier with SafeChangeNotifier {
     );
     await _preferences?.setString(PreferenceKeys.aiThinkingId, '');
     await _preferences?.setBool(PreferenceKeys.aiWebSearchEnabled, false);
+  }
+
+  Future<GeminiTestResult> testApiKey() async {
+    final seq = ++_testSeq;
+    _testStatus = GeminiTestStatus.testing;
+    _statusMessage = null;
+    safeNotify();
+
+    AppLogger.info('Gemini API 키 테스트 시작');
+
+    final result = await _geminiService.testApiKey(apiKey: _apiKey);
+
+    if (isDisposed || seq != _testSeq) {
+      return result;
+    }
+
+    _testStatus = result.status;
+    _statusMessage = result.shortMessage;
+    safeNotify();
+
+    switch (result.status) {
+      case GeminiTestStatus.valid:
+        AppLogger.info(result.detailLog);
+      case GeminiTestStatus.invalidModel:
+        AppLogger.warning(result.detailLog);
+      case GeminiTestStatus.invalidApiKey:
+      case GeminiTestStatus.error:
+        AppLogger.error(result.detailLog);
+      case GeminiTestStatus.idle:
+      case GeminiTestStatus.testing:
+        break;
+    }
+
+    return result;
   }
 
   Future<GeminiTestResult> testConnection() async {

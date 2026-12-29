@@ -480,7 +480,10 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
         },
         onWebSearchFinished: () {
           if (!mounted || token.isCancelled) return;
-          setState(() => _isWebSearching = false);
+          setState(() {
+            _isWebSearching = false;
+            _streamingThought = '';
+          });
         },
       );
 
@@ -795,6 +798,13 @@ class _AiMealAnalysisPopupState extends State<AiMealAnalysisPopup> {
                                       thinkingProfile: thinkingProfile,
                                       selectedThinkingId: widget
                                           .geminiController.selectedThinkingId,
+                                      availableModels: widget
+                                          .geminiController.availableModels,
+                                      selectedModelId:
+                                          widget.geminiController.model,
+                                      onModelChanged: (id) => widget
+                                          .geminiController
+                                          .setModel(id),
                                       onRemoveImage: (index) {
                                         if (index < 0 ||
                                             index >= _attachedImages.length) {

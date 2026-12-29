@@ -68,12 +68,8 @@ abstract final class GeminiHttpTransport {
       headers.forEach(request.headers.set);
       request.contentLength = bytes.length;
       request.add(bytes);
-      final response =
-          await request.close().timeout(const Duration(seconds: 60));
-      final responseBody = await response
-          .transform(utf8.decoder)
-          .join()
-          .timeout(const Duration(seconds: 60));
+      final response = await request.close();
+      final responseBody = await response.transform(utf8.decoder).join();
       return GeminiHttpResponse(
         statusCode: response.statusCode,
         body: responseBody,
@@ -134,8 +130,7 @@ abstract final class GeminiHttpTransport {
       headers.forEach(request.headers.set);
       request.contentLength = bytes.length;
       request.add(bytes);
-      final response =
-          await request.close().timeout(const Duration(seconds: 120));
+      final response = await request.close();
 
       if (response.statusCode != 200) {
         final errorBody = await response
@@ -162,8 +157,7 @@ abstract final class GeminiHttpTransport {
       streamCompleter = completer;
       final lineStream = response
           .transform(utf8.decoder)
-          .transform(const LineSplitter())
-          .timeout(const Duration(seconds: 120));
+          .transform(const LineSplitter());
 
       activeSubscription = lineStream.listen(
         (line) {
